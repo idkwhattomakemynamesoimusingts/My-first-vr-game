@@ -1,0 +1,122 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>My First VR Game</title>
+
+  <script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
+
+  <style>
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+    }
+    .title {
+      position: fixed;
+      top: 15px;
+      left: 15px;
+      z-index: 10;
+      color: white;
+      background: #0009;
+      padding: 12px;
+      border-radius: 10px;
+      pointer-events: none;
+    }
+  </style>
+</head>
+
+<body>
+
+<div class="title">
+  <h2>VR Sandbox</h2>
+  <p>Welcome to your first VR game!</p>
+</div>
+
+<a-scene
+  background="color: #87CEEB"
+  renderer="antialias: true">
+
+  <!-- Lighting -->
+  <a-light type="ambient" intensity="1"></a-light>
+  <a-light
+    type="directional"
+    position="2 8 4"
+    intensity="1.2">
+  </a-light>
+
+  <!-- Ground -->
+  <a-plane
+    position="0 0 0"
+    rotation="-90 0 0"
+    width="40"
+    height="40"
+    color="#398442">
+  </a-plane>
+
+  <!-- Player camera -->
+  <a-entity position="0 0 0">
+    <a-camera position="0 1.6 0">
+    </a-camera>
+  </a-entity>
+
+  <!-- VR Controllers -->
+  <a-entity
+    laser-controls="hand: left"
+    raycaster="objects: .interactive">
+  </a-entity>
+
+  <a-entity
+    laser-controls="hand: right"
+    raycaster="objects: .interactive">
+  </a-entity>
+
+  <!-- Red cube -->
+  <a-box
+    class="interactive"
+    position="0 1 -3"
+    color="red"
+    depth="1"
+    height="1"
+    width="1">
+  </a-box>
+
+  <!-- Blue sphere -->
+  <a-sphere
+    class="interactive"
+    position="2 1 -4"
+    radius="0.7"
+    color="blue">
+  </a-sphere>
+
+  <!-- Orange cylinder -->
+  <a-cylinder
+    class="interactive"
+    position="-2 1 -4"
+    radius="0.5"
+    height="2"
+    color="orange">
+  </a-cylinder>
+
+  <!-- Trees -->
+  <a-cylinder
+    position="5 1 -7"
+    radius="0.3"
+    height="2"
+    color="#795548">
+  </a-cylinder>
+
+  <a-cone
+    position="5 2.5 -7"
+    radius-bottom="1.2"
+    height="2"
+    color="#176B35">
+  </a-cone>
+
+  <a-sky color="#87CEEB"></a-sky>
+
+</a-scene>
+
+</body>
+</html>
