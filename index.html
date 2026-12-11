@@ -1,10 +1,10 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>My First VR Game</title>
-
+  <title>My VR Game</title>
   <script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
 
   <style>
@@ -13,144 +13,341 @@
       font-family: Arial, sans-serif;
     }
 
-    .title {
+    #instructions {
       position: fixed;
-      top: 15px;
-      left: 15px;
+      top: 12px;
+      left: 12px;
       z-index: 10;
       color: white;
-      background: #0009;
+      background: rgba(0,0,0,.65);
       padding: 12px;
-      border-radius: 10px;
+      border-radius: 8px;
+      max-width: 280px;
       pointer-events: none;
     }
   </style>
 
   <script>
+    // PLAYER MOVEMENT
     AFRAME.registerComponent('vr-movement', {
       schema: {
-        speed: {default: 3},
-        turnSpeed: {default: 90}
+        speed: { default: 3 },
+        turnSpeed: { default: 90 }
       },
 
       init: function () {
-        this.rig = this.el;
-        this.camera = document.querySelector('#camera');
-
         this.leftX = 0;
         this.leftY = 0;
         this.rightX = 0;
-
         this.keys = {};
 
-        window.addEventListener('keydown', e => {
-          this.keys[e.key.toLowerCase()] = true;
-        });
+        this.onKeyDown = e => this.keys[e.key.toLowerCase()] = true;
+        this.onKeyUp = e => this.keys[e.key.toLowerCase()] = false;
 
-        window.addEventListener('keyup', e => {
-          this.keys[e.key.toLowerCase()] = false;
-        });
+        window.addEventListener('keydown', this.onKeyDown);
+        window.addEventListener('keyup', this.onKeyUp);
 
-        this.onAxis = (event) => {
-          const hand = event.target.getAttribute('hand');
+        this.el.sceneEl.addEventListener('loaded', () => {
+          this.leftController = document.querySelector('#leftController');
+          this.rightController = document.querySelector('#rightController');
 
-          if (!event.detail || !event.detail.axis) return;
+          if (this.leftController) {
+            this.leftController.addEventListener('thumbstickmoved', e => {
+              this.leftX = e.detail.x || 0;
+              this.leftY = e.detail.y || 0;
+            });
 
-          const axis = event.detail.axis;
-
-          if (hand === 'left') {
-            this.leftX = axis[2] || 0;
-            this.leftY = axis[3] || 0;
+            this.leftController.addEventListener('axismove', e => {
+              const a = e.detail.axis;
+              if (a && a.length >= 2) {
+                const offset = a.length >= 4 ? 2 : 0;
+                this.leftX = a[offset] || 0;
+                this.leftY = a[offset + 1] || 0;
+              }
+            });
           }
 
-          if (hand === 'right') {
-            this.rightX = axis[2] || 0;
+          if (this.rightController) {
+            this.rightController.addEventListener('thumbstickmoved', e => {
+              this.rightX = e.detail.x || 0;
+            });
+
+            this.rightController.addEventListener('axismove', e => {
+              const a = e.detail.axis;
+              if (a && a.length >= 4) this.rightX = a[2] || 0;
+            });
           }
-        };
+        });
+      },
 
-        this.onConnected = (event) => {
-          event.target.addEventListener(
-            'axismove',
-            this.onAxis
-          );
-        };
+      tick: function (time, delta) {
+        const dt = Math.min(delta / 1000, 0.05);
+        if (!dt) return;
 
-        this.controllers = document.querySelectorAll(
-          '[hand-controls]'
+        let x = this.leftX;
+        let y = this.leftY;
+
+        if (this.keys.w || this.keys.arrowup) y = -1;
+        if (this.keys.s || this.keys.arrowdown) y = 1;
+        if (this.keys.a || this.keys.arrowleft) x = -1;
+        if (this.keys.d || this.keys.arrowright) x = 1;
+
+        if (Math.abs(x) < 0.18) x = 0;
+        if (Math.abs(y) < 0.18) y = 0;
+
+        const length = Math.sqrt(x*x + y*y);
+        if (length > 1) {
+          x /= length;
+          y /= length;
+        }
+
+        const rotation = this.el.object3D.rotation.y;
+        const forwardX = -Math.sin(rotation);
+        const forwardZ = -Math.cos(rotation);
+        const rightX = Math.cos(rotation);
+        const rightZ = -Math.sin(rotation);
+
+        const speed = this.data.speed * dt;
+
+        this.el.object3D.position.x +=
+          (rightX * x + forwardX * -y) * speed;
+
+        this.el.object3D.position.z +=
+          (rightZ * x + forwardZ * -y) * speed;
+
+        let turn = this.rightX;
+        if (Math.abs(turn) < 0.2) turn = 0;
+
+        this.el.object3D.rotation.y -=
+          turn * THREE.MathUtils.degToRad(this.data.turnSpeed) * dt;
+      },
+
+      remove: function () {
+        window.removeEventListener('keydown', this.onKeyDown);
+        window.removeEventListener('keyup', this.onKeyUp);
+      }
+    });
+
+
+    // OBJECT PHYSICS
+    AFRAME.registerComponent('physics-body', {
+      schema: {
+        radius: { default: 0.25 },
+        gravity: { default: true }
+      },
+
+      init: function () {
+        this.velocity = new THREE.Vector3();
+        this.moving = false;
+      },
+
+      tick: function (time, delta) {
+        if (this.el.components['hand-grabber']?.isHolding) return;
+
+        const dt = Math.min(delta / 1000, 0.05);
+        if (!dt) return;
+
+        const p = this.el.object3D.position;
+
+        if (this.data.gravity) {
+          this.velocity.y -= 9.8 * dt;
+        }
+
+        p.addScaledVector(this.velocity, dt);
+
+        const floor = this.data.radius;
+        if (p.y < floor) {
+          p.y = floor;
+          if (this.velocity.y < 0) this.velocity.y *= -0.25;
+          this.velocity.x *= 0.82;
+          this.velocity.z *= 0.82;
+        }
+
+        // Push nearby physics objects when this object hits them.
+        if (this.velocity.length() > 0.15) {
+          const others = document.querySelectorAll('.physics-body');
+
+          others.forEach(other => {
+            if (other === this.el) return;
+            if (other.components['hand-grabber']?.isHolding) return;
+
+            const otherPos = other.object3D.position;
+            const difference = new THREE.Vector3().subVectors(otherPos, p);
+            const distance = difference.length();
+            const otherRadius =
+              other.components['physics-body']?.data.radius || 0.25;
+
+            const minimum = this.data.radius + otherRadius;
+
+            if (distance > 0 && distance < minimum) {
+              difference.normalize();
+
+              otherPos.addScaledVector(
+                difference,
+                minimum - distance
+              );
+
+              const force = Math.max(1, this.velocity.length() * 0.8);
+              const otherBody = other.components['physics-body'];
+
+              if (otherBody) {
+                otherBody.velocity.addScaledVector(difference, force);
+                otherBody.velocity.y += 0.8;
+              }
+
+              this.velocity.multiplyScalar(0.65);
+            }
+          });
+        }
+
+        this.velocity.multiplyScalar(0.995);
+      }
+    });
+
+
+    // GRABBING AND THROWING
+    AFRAME.registerComponent('hand-grabber', {
+      init: function () {
+        this.held = null;
+        this.isHolding = false;
+        this.previousPosition = new THREE.Vector3();
+        this.handVelocity = new THREE.Vector3();
+
+        this.el.addEventListener('gripdown', () => this.grab());
+        this.el.addEventListener('gripup', () => this.release());
+
+        this.el.addEventListener('triggerdown', () => this.grab());
+        this.el.addEventListener('triggerup', () => this.release());
+      },
+
+      tick: function (time, delta) {
+        const position = this.el.object3D.getWorldPosition(
+          new THREE.Vector3()
         );
 
-        this.controllers.forEach(controller => {
-          controller.addEventListener(
-            'controllerconnected',
-            this.onConnected
+        const dt = Math.max(delta / 1000, 0.001);
+
+        this.handVelocity.subVectors(position, this.previousPosition);
+        this.handVelocity.divideScalar(dt);
+
+        this.previousPosition.copy(position);
+      },
+
+      grab: function () {
+        if (this.held) return;
+
+        const handPosition = this.el.object3D.getWorldPosition(
+          new THREE.Vector3()
+        );
+
+        let closest = null;
+        let closestDistance = 0.65;
+
+        document.querySelectorAll('.grabbable').forEach(object => {
+          if (object === this.held) return;
+
+          const objectPosition = object.object3D.getWorldPosition(
+            new THREE.Vector3()
           );
+
+          const distance = handPosition.distanceTo(objectPosition);
+
+          if (distance < closestDistance) {
+            closestDistance = distance;
+            closest = object;
+          }
         });
 
-        this.el.sceneEl.addEventListener(
-          'enter-vr',
-          () => {
-            this.leftX = 0;
-            this.leftY = 0;
-            this.rightX = 0;
-          }
-        );
+        if (!closest) return;
+
+        this.held = closest;
+        this.isHolding = true;
+
+        this.held.object3D.attach(this.held.object3D);
+        this.el.object3D.attach(this.held.object3D);
+
+        const body = this.held.components['physics-body'];
+        if (body) body.velocity.set(0, 0, 0);
+
+        if (this.held.components['hammer-return']) {
+          this.held.components['hammer-return'].reset();
+        }
+      },
+
+      release: function () {
+        if (!this.held) return;
+
+        const object = this.held;
+        const scene = this.el.sceneEl;
+
+        scene.object3D.attach(object.object3D);
+
+        const body = object.components['physics-body'];
+
+        if (body) {
+          body.velocity.copy(this.handVelocity);
+          body.velocity.multiplyScalar(1.5);
+          body.velocity.clampLength(0, 15);
+        }
+
+        if (object.components['hammer-return']) {
+          object.components['hammer-return'].startReturnTimer();
+        }
+
+        this.held = null;
+        this.isHolding = false;
+      }
+    });
+
+
+    // THOR'S HAMMER RETURN
+    AFRAME.registerComponent('hammer-return', {
+      init: function () {
+        this.homePosition = new THREE.Vector3(0, 1.3, -2);
+        this.timer = 0;
+        this.returning = false;
+        this.returnStarted = false;
+      },
+
+      reset: function () {
+        this.timer = 0;
+        this.returning = false;
+        this.returnStarted = false;
+      },
+
+      startReturnTimer: function () {
+        this.timer = 0;
+        this.returnStarted = true;
+        this.returning = false;
       },
 
       tick: function (time, delta) {
         const dt = Math.min(delta / 1000, 0.05);
 
-        let x = this.leftX;
-        let z = this.leftY;
+        if (this.returnStarted && !this.returning) {
+          this.timer += dt;
 
-        // Desktop keyboard fallback
-        if (this.keys['w']) z -= 1;
-        if (this.keys['s']) z += 1;
-        if (this.keys['a']) x -= 1;
-        if (this.keys['d']) x += 1;
-
-        if (this.keys['arrowleft']) {
-          this.rig.object3D.rotation.y +=
-            THREE.MathUtils.degToRad(this.data.turnSpeed * dt);
+          if (this.timer >= 3) {
+            this.returning = true;
+          }
         }
 
-        if (this.keys['arrowright']) {
-          this.rig.object3D.rotation.y -=
-            THREE.MathUtils.degToRad(this.data.turnSpeed * dt);
-        }
+        if (!this.returning) return;
 
-        // Ignore tiny joystick drift
-        if (Math.abs(x) < 0.15) x = 0;
-        if (Math.abs(z) < 0.15) z = 0;
+        const target = this.el.object3D.parent
+          ? this.el.object3D.parent.worldToLocal(
+              this.homePosition.clone()
+            )
+          : this.homePosition;
 
-        // Normalize diagonal movement
-        const length = Math.sqrt(x*x + z*z);
+        this.el.object3D.position.lerp(target, Math.min(dt * 3, 1));
 
-        if (length > 1) {
-          x /= length;
-          z /= length;
-        }
+        const body = this.el.components['physics-body'];
+        if (body) body.velocity.set(0, 0, 0);
 
-        // Move relative to the direction the player faces
-        const rotation = this.rig.object3D.rotation.y;
-
-        const moveX =
-          (x * Math.cos(rotation) + z * Math.sin(rotation));
-
-        const moveZ =
-          (-x * Math.sin(rotation) + z * Math.cos(rotation));
-
-        this.rig.object3D.position.x +=
-          moveX * this.data.speed * dt;
-
-        this.rig.object3D.position.z +=
-          moveZ * this.data.speed * dt;
-
-        // Right joystick smooth turning
-        if (Math.abs(this.rightX) > 0.15) {
-          this.rig.object3D.rotation.y -=
-            this.rightX *
-            THREE.MathUtils.degToRad(this.data.turnSpeed) *
-            dt;
+        if (this.el.object3D.position.distanceTo(target) < 0.15) {
+          this.returning = false;
+          this.returnStarted = false;
         }
       }
     });
@@ -158,104 +355,188 @@
 </head>
 
 <body>
+  <div id="instructions">
+    <strong>VR WORLD</strong><br>
+    Left joystick: Move<br>
+    Right joystick: Turn<br>
+    Grip: Grab objects<br>
+    Release grip: Throw objects<br>
+    Find Thor's Hammer!
+  </div>
 
-<div class="title">
-  <h2>VR Sandbox</h2>
-  <p>Welcome to your first VR game!</p>
-  <p>Left stick: Move | Right stick: Turn</p>
-</div>
+  <a-scene background="color: #87CEEB">
 
-<a-scene
-  background="color: #87CEEB"
-  renderer="antialias: true">
+    <a-assets>
+      <a-mixin id="object-material"
+        material="roughness: 0.7; metalness: 0.1">
+      </a-mixin>
+    </a-assets>
 
-  <a-light type="ambient" intensity="1"></a-light>
+    <!-- Lighting -->
+    <a-light type="ambient" color="#FFFFFF" intensity="0.7"></a-light>
+    <a-light type="directional"
+      position="-3 8 5"
+      intensity="1.2">
+    </a-light>
 
-  <a-light
-    type="directional"
-    position="2 8 4"
-    intensity="1.2">
-  </a-light>
+    <!-- Ground -->
+    <a-plane
+      rotation="-90 0 0"
+      width="100"
+      height="100"
+      color="#388E3C">
+    </a-plane>
 
-  <!-- Ground -->
-  <a-plane
-    position="0 0 0"
-    rotation="-90 0 0"
-    width="40"
-    height="40"
-    color="#398442">
-  </a-plane>
+    <!-- Player rig -->
+    <a-entity id="player"
+      vr-movement="speed: 3; turnSpeed: 100">
+      <a-camera id="camera" position="0 1.6 0">
+      </a-camera>
+    </a-entity>
 
-  <!-- Player rig -->
-  <a-entity
-    id="player"
-    vr-movement="speed: 3; turnSpeed: 90">
+    <!-- Controllers MUST stay outside the player rig -->
+    <a-entity id="leftController"
+      laser-controls="hand: left"
+      hand-grabber>
+    </a-entity>
 
-    <a-camera
-      id="camera"
-      position="0 1.6 0">
-    </a-camera>
+    <a-entity id="rightController"
+      laser-controls="hand: right"
+      hand-grabber>
+    </a-entity>
 
-  </a-entity>
+    <!-- Objects -->
+    <a-box
+      class="grabbable"
+      position="-1 1 -3"
+      color="red"
+      depth="0.5"
+      height="0.5"
+      width="0.5"
+      physics-body="radius: 0.35">
+    </a-box>
 
-  <!-- VR Controllers -->
-  <a-entity
-    hand-controls="hand: left"
-    laser-controls="hand: left"
-    raycaster="objects: .interactive">
-  </a-entity>
+    <a-sphere
+      class="grabbable"
+      position="0 1 -3"
+      color="blue"
+      radius="0.3"
+      physics-body="radius: 0.3">
+    </a-sphere>
 
-  <a-entity
-    hand-controls="hand: right"
-    laser-controls="hand: right"
-    raycaster="objects: .interactive">
-  </a-entity>
+    <a-cylinder
+      class="grabbable"
+      position="1 1 -3"
+      color="orange"
+      radius="0.3"
+      height="0.7"
+      physics-body="radius: 0.35">
+    </a-cylinder>
 
-  <!-- Red cube -->
-  <a-box
-    class="interactive"
-    position="0 1 -3"
-    color="red"
-    depth="1"
-    height="1"
-    width="1">
-  </a-box>
+    <!-- Extra objects -->
+    <a-box
+      class="grabbable"
+      position="-2 1 -5"
+      color="#E91E63"
+      physics-body="radius: 0.35">
+    </a-box>
 
-  <!-- Blue sphere -->
-  <a-sphere
-    class="interactive"
-    position="2 1 -4"
-    radius="0.7"
-    color="blue">
-  </a-sphere>
+    <a-sphere
+      class="grabbable"
+      position="2 1 -5"
+      color="#FFEB3B"
+      radius="0.4"
+      physics-body="radius: 0.4">
+    </a-sphere>
 
-  <!-- Orange cylinder -->
-  <a-cylinder
-    class="interactive"
-    position="-2 1 -4"
-    radius="0.5"
-    height="2"
-    color="orange">
-  </a-cylinder>
+    <!-- Thor's Hammer -->
+    <a-entity
+      id="thorHammer"
+      class="grabbable"
+      position="0 1.3 -2"
+      hammer-return>
 
-  <!-- Tree -->
-  <a-cylinder
-    position="5 1 -7"
-    radius="0.3"
-    height="2"
-    color="#795548">
-  </a-cylinder>
+      <!-- Handle -->
+      <a-cylinder
+        position="0 0.35 0"
+        radius="0.07"
+        height="0.75"
+        color="#6D4C41"
+        rotation="0 0 0">
+      </a-cylinder>
 
-  <a-cone
-    position="5 2.5 -7"
-    radius-bottom="1.2"
-    height="2"
-    color="#176B35">
-  </a-cone>
+      <!-- Handle bottom -->
+      <a-sphere
+        position="0 0 0"
+        radius="0.09"
+        color="#8D6E63">
+      </a-sphere>
 
-  <a-sky color="#87CEEB"></a-sky>
+      <!-- Hammer head -->
+      <a-box
+        position="0 0.85 0"
+        width="0.75"
+        height="0.35"
+        depth="0.4"
+        color="#B0BEC5"
+        material="metalness: 0.9; roughness: 0.2">
+      </a-box>
 
-</a-scene>
+      <a-box
+        position="0 0.85 0"
+        width="0.35"
+        height="0.42"
+        depth="0.45"
+        color="#CFD8DC"
+        material="metalness: 0.9; roughness: 0.2">
+      </a-box>
 
+    </a-entity>
+
+    <!-- Hammer physics body -->
+    <a-entity
+      id="hammerPhysics"
+      position="0 0 0"
+      visible="false"
+      physics-body="radius: 0.55; gravity: true">
+    </a-entity>
+
+    <!-- Trees -->
+    <a-entity position="-5 0 -7">
+      <a-cylinder
+        position="0 1 0"
+        radius="0.25"
+        height="2"
+        color="#795548">
+      </a-cylinder>
+      <a-cone
+        position="0 2.5 0"
+        radius-bottom="1.2"
+        radius-top="0"
+        height="2"
+        color="#1B5E20">
+      </a-cone>
+    </a-entity>
+
+    <a-entity position="5 0 -8">
+      <a-cylinder
+        position="0 1 0"
+        radius="0.25"
+        height="2"
+        color="#795548">
+      </a-cylinder>
+      <a-cone
+        position="0 2.5 0"
+        radius-bottom="1.2"
+        radius-top="0"
+        height="2"
+        color="#1B5E20">
+      </a-cone>
+    </a-entity>
+
+    <!-- More scenery -->
+    <a-sky color="#87CEEB"></a-sky>
+
+  </a-scene>
 </body>
 </html>
