@@ -4,25 +4,31 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>VR World V7</title>
+<title>VR World V8</title>
 <script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
 
 <style>
-body { margin: 0; font-family: Arial, sans-serif; }
+body {
+  margin: 0;
+  font-family: Arial, sans-serif;
+}
+
 #instructions {
   position: fixed;
   top: 12px;
   left: 12px;
   z-index: 10;
   color: white;
-  background: rgba(0,0,0,.7);
+  background: rgba(0,0,0,.78);
   padding: 12px;
   border-radius: 8px;
+  line-height: 1.5;
   pointer-events: none;
 }
 </style>
 
 <script>
+
 // ======================================
 // PLAYER MOVEMENT
 // ======================================
@@ -79,6 +85,7 @@ AFRAME.registerComponent('vr-movement', {
     if (Math.abs(y) < 0.18) y = 0;
 
     const length = Math.hypot(x, y);
+
     if (length > 1) {
       x /= length;
       y /= length;
@@ -112,8 +119,7 @@ AFRAME.registerComponent('vr-movement', {
 
 
 // ======================================
-// PHYSICS: GRAVITY AND FRICTION
-// No rotational momentum
+// PHYSICS
 // ======================================
 AFRAME.registerComponent('physics-body', {
   schema: {
@@ -143,17 +149,34 @@ AFRAME.registerComponent('physics-body', {
 
     obj.position.addScaledVector(this.velocity, dt);
 
-    // Ground collision.
     if (obj.position.y < this.data.radius) {
       obj.position.y = this.data.radius;
 
-      if (this.velocity.y < 0) {
-        this.velocity.y *= -0.25;
+      if (this.velocity.y < -1) {
+        this.velocity.y *= -0.12;
+      } else {
+        this.velocity.y = 0;
       }
 
-      const friction = Math.pow(0.919, dt * 60);
+      const isHammer = this.el.id === 'thorHammer';
+
+      // Hammer friction is 10% of its previous friction.
+      const friction = Math.pow(
+        isHammer ? 0.9919 : 0.919,
+        dt * 60
+      );
+
       this.velocity.x *= friction;
       this.velocity.z *= friction;
+
+      // Stop tiny movements so objects settle.
+      if (
+        Math.abs(this.velocity.x) < 0.035 &&
+        Math.abs(this.velocity.z) < 0.035 &&
+        Math.abs(this.velocity.y) < 0.08
+      ) {
+        this.velocity.set(0, 0, 0);
+      }
     }
 
     // Air resistance.
@@ -170,6 +193,7 @@ AFRAME.registerComponent('hand-grabber', {
     this.held = null;
     this.previousPosition = new THREE.Vector3();
     this.handVelocity = new THREE.Vector3();
+    this.hasPreviousPosition = false;
 
     this.el.addEventListener('gripdown', () => this.grab());
     this.el.addEventListener('gripup', () => this.release());
@@ -180,9 +204,16 @@ AFRAME.registerComponent('hand-grabber', {
 
   tick: function (time, delta) {
     const dt = Math.max(delta / 1000, 0.001);
+
     const position = this.el.object3D.getWorldPosition(
       new THREE.Vector3()
     );
+
+    if (!this.hasPreviousPosition) {
+      this.previousPosition.copy(position);
+      this.hasPreviousPosition = true;
+      return;
+    }
 
     this.handVelocity.subVectors(position, this.previousPosition);
     this.handVelocity.divideScalar(dt);
@@ -220,6 +251,7 @@ AFRAME.registerComponent('hand-grabber', {
 
     this.held = closest;
     closest.object3D.userData.held = true;
+    closest.object3D.userData.hovering = false;
 
     const body = closest.components['physics-body'];
 
@@ -227,8 +259,10 @@ AFRAME.registerComponent('hand-grabber', {
       body.velocity.set(0, 0, 0);
     }
 
-    if (closest.components['hammer-recall']) {
-      closest.components['hammer-recall'].stopRecall();
+    const recall = closest.components['hammer-recall'];
+
+    if (recall) {
+      recall.stopRecall();
     }
 
     this.el.object3D.attach(closest.object3D);
@@ -248,8 +282,6 @@ AFRAME.registerComponent('hand-grabber', {
       body.velocity.copy(this.handVelocity);
       body.velocity.multiplyScalar(1.5);
 
-      // The hammer has no throw-speed cap.
-      // Other objects retain their original cap.
       if (object.id !== 'thorHammer') {
         body.velocity.clampLength(0, 12);
       }
@@ -261,17 +293,18 @@ AFRAME.registerComponent('hand-grabber', {
 
 
 // ======================================
-// HAMMER RECALL: TAP A TO SUMMON
-// Hammer flies to the hand's position
-// and hovers until grabbed.
+// HAMMER RECALL
+// TAP A TO SUMMON
+// CAN SUMMON AGAIN WHILE HOVERING
 // ======================================
 AFRAME.registerComponent('hammer-recall', {
   init: function () {
     this.active = false;
+
     this.targetPosition = new THREE.Vector3();
     this.targetRotation = new THREE.Quaternion();
 
-    this.rightController = document.querySelector('#rightController');
+    this.rightController = null;
 
     this.onPress = () => this.startRecall();
 
@@ -290,26 +323,22 @@ AFRAME.registerComponent('hammer-recall', {
   startRecall: function () {
     const hammer = this.el.object3D;
 
-    if (
-      hammer.userData.held ||
-      hammer.userData.hovering ||
-      this.active
-    ) return;
+    if (hammer.userData.held || this.active) return;
 
     const controller = this.rightController;
     if (!controller) return;
 
-    // Capture the controller's exact position at button press.
+    // Save hand position at the instant A is pressed.
     this.targetPosition.copy(
       controller.object3D.getWorldPosition(new THREE.Vector3())
     );
 
-    // Capture the hand's rotation at button press too.
     this.targetRotation.copy(
       controller.object3D.getWorldQuaternion(new THREE.Quaternion())
     );
 
     this.active = true;
+
     hammer.userData.recalling = true;
     hammer.userData.hovering = false;
 
@@ -343,57 +372,43 @@ AFRAME.registerComponent('hammer-recall', {
 
     const hammer = this.el.object3D;
 
-    // Get the hammer's current world position.
-    const currentPosition = hammer.getWorldPosition(
+    const current = hammer.getWorldPosition(
       new THREE.Vector3()
     );
 
-    const distance = currentPosition.distanceTo(
-      this.targetPosition
+    const distance = current.distanceTo(this.targetPosition);
+
+    const parentRotation = hammer.parent.getWorldQuaternion(
+      new THREE.Quaternion()
     );
 
-    // Smoothly fly toward the saved position.
+    const localRotation = parentRotation.clone()
+      .invert()
+      .multiply(this.targetRotation);
+
     if (distance > 0.025) {
-      currentPosition.lerp(
+      current.lerp(
         this.targetPosition,
         Math.min(dt * 7, 1)
       );
 
-      hammer.parent.worldToLocal(currentPosition);
-      hammer.position.copy(currentPosition);
-
-      // Convert the saved world rotation into parent-local rotation.
-      const parentWorldRotation = hammer.parent.getWorldQuaternion(
-        new THREE.Quaternion()
-      );
-
-      const localTargetRotation = parentWorldRotation
-        .invert()
-        .multiply(this.targetRotation);
+      hammer.parent.worldToLocal(current);
+      hammer.position.copy(current);
 
       hammer.quaternion.slerp(
-        localTargetRotation,
+        localRotation,
         Math.min(dt * 7, 1)
       );
 
     } else {
-      // Snap exactly to the saved position.
       const exactPosition = this.targetPosition.clone();
+
       hammer.parent.worldToLocal(exactPosition);
       hammer.position.copy(exactPosition);
+      hammer.quaternion.copy(localRotation);
 
-      const parentWorldRotation = hammer.parent.getWorldQuaternion(
-        new THREE.Quaternion()
-      );
-
-      const localTargetRotation = parentWorldRotation
-        .invert()
-        .multiply(this.targetRotation);
-
-      hammer.quaternion.copy(localTargetRotation);
-
-      // Stop all movement and keep the hammer hovering.
       this.active = false;
+
       hammer.userData.recalling = false;
       hammer.userData.hovering = true;
 
@@ -417,59 +432,143 @@ AFRAME.registerComponent('hammer-recall', {
 
 
 // ======================================
-// HAMMER PUSHES OTHER OBJECTS
+// HAMMER PUSHES OBJECTS
+// WORKS WHILE HELD OR THROWN
 // ======================================
 AFRAME.registerComponent('hammer-push', {
-  tick: function () {
+  init: function () {
+    this.previousCenter = new THREE.Vector3();
+    this.hasPreviousCenter = false;
+    this.lastObjectHits = new Map();
+  },
+
+  tick: function (time, delta) {
+    const hammer = this.el.object3D;
     const hammerBody = this.el.components['physics-body'];
+
     if (!hammerBody) return;
 
-    if (
-      this.el.object3D.userData.held ||
-      this.el.object3D.userData.recalling ||
-      this.el.object3D.userData.hovering
-    ) return;
+    hammer.updateMatrixWorld(true);
 
-    const hammerPosition = this.el.object3D.getWorldPosition(
-      new THREE.Vector3()
+    // Approximate center of the hammer head.
+    const hammerCenter = hammer.localToWorld(
+      new THREE.Vector3(0, 0.85, 0)
     );
 
-    const speed = hammerBody.velocity.length();
+    if (!this.hasPreviousCenter) {
+      this.previousCenter.copy(hammerCenter);
+      this.hasPreviousCenter = true;
+      return;
+    }
 
-    if (speed < 0.25) return;
+    const dt = Math.max(delta / 1000, 0.001);
+    const held = hammer.userData.held;
+
+    const impactVelocity = new THREE.Vector3();
+
+    if (held) {
+      impactVelocity.subVectors(
+        hammerCenter,
+        this.previousCenter
+      );
+
+      impactVelocity.divideScalar(dt);
+
+    } else if (
+      !hammer.userData.recalling &&
+      !hammer.userData.hovering
+    ) {
+      impactVelocity.copy(hammerBody.velocity);
+    }
+
+    this.previousCenter.copy(hammerCenter);
+
+    if (
+      hammer.userData.recalling ||
+      hammer.userData.hovering
+    ) return;
+
+    const speed = impactVelocity.length();
+
+    // A held hammer can gently push objects when placed against them.
+    if (held && speed < 0.12) {
+      impactVelocity.set(0, 0, 0);
+    } else if (speed < 0.12) {
+      return;
+    }
 
     document.querySelectorAll('.grabbable').forEach(object => {
       if (object === this.el) return;
-      if (object.object3D.userData.held) return;
+
+      const obj = object.object3D;
+
+      if (
+        obj.userData.held ||
+        obj.userData.recalling ||
+        obj.userData.hovering
+      ) return;
 
       const body = object.components['physics-body'];
       if (!body) return;
 
-      const objectPosition = object.object3D.getWorldPosition(
+      const objectPosition = obj.getWorldPosition(
         new THREE.Vector3()
       );
 
       const direction = new THREE.Vector3().subVectors(
         objectPosition,
-        hammerPosition
+        hammerCenter
       );
 
       const distance = direction.length();
       const minimum = hammerBody.data.radius + body.data.radius;
 
-      if (distance > 0 && distance < minimum) {
+      if (distance >= minimum) return;
+
+      const lastHit = this.lastObjectHits.get(object) || -Infinity;
+
+      if (time - lastHit < 90) return;
+
+      this.lastObjectHits.set(object, time);
+
+      if (distance > 0.001) {
         direction.normalize();
+      } else if (impactVelocity.lengthSq() > 0.001) {
+        direction.copy(impactVelocity).normalize();
+      } else {
+        direction.set(0, 1, 0);
+      }
 
-        object.object3D.position.addScaledVector(
-          direction,
-          minimum - distance
-        );
+      // Separate overlapping objects.
+      const penetration = Math.min(minimum - distance, 0.1);
 
-        // No hammer-speed impulse cap.
-        body.velocity.addScaledVector(direction, speed * 1.1);
-        body.velocity.y += 1.2;
+      obj.position.addScaledVector(direction, penetration);
 
-        hammerBody.velocity.multiplyScalar(0.8);
+      // Gentle pressure when resting; stronger impact when moving.
+      const pushStrength = held
+        ? Math.max(speed * 0.65, 0.45)
+        : Math.min(speed * 0.85, 10);
+
+      body.velocity.addScaledVector(direction, pushStrength);
+      body.velocity.clampLength(0, 16);
+    });
+
+    // Check for tree impacts.
+    document.querySelectorAll('[breakable-tree]').forEach(tree => {
+      const treeComponent = tree.components['breakable-tree'];
+
+      if (!treeComponent || treeComponent.broken) return;
+
+      const trunkPosition = tree.object3D.getWorldPosition(
+        new THREE.Vector3()
+      );
+
+      trunkPosition.y += 1;
+
+      const distance = hammerCenter.distanceTo(trunkPosition);
+
+      if (distance < hammerBody.data.radius + 0.35) {
+        treeComponent.hit(speed, time);
       }
     });
   }
@@ -477,13 +576,93 @@ AFRAME.registerComponent('hammer-push', {
 
 
 // ======================================
-// B BUTTON: RESET THE WORLD
+// TREE DAMAGE: THREE HITS
+// ======================================
+AFRAME.registerComponent('breakable-tree', {
+  init: function () {
+    this.hits = 0;
+    this.lastHit = -Infinity;
+    this.broken = false;
+    this.falling = false;
+
+    this.originalRotation = this.el.object3D.rotation.clone();
+    this.fallProgress = 0;
+
+    this.cracks = this.el.querySelectorAll('.tree-crack');
+  },
+
+  hit: function (speed, time) {
+    if (this.broken) return;
+    if (speed < 1.25) return;
+    if (time - this.lastHit < 450) return;
+
+    this.lastHit = time;
+    this.hits++;
+
+    const crack = this.cracks[this.hits - 1];
+
+    if (crack) {
+      crack.setAttribute('visible', true);
+    }
+
+    if (this.hits >= 3) {
+      this.breakTree();
+    }
+  },
+
+  breakTree: function () {
+    if (this.broken) return;
+
+    this.broken = true;
+    this.falling = true;
+    this.fallProgress = 0;
+  },
+
+  tick: function (time, delta) {
+    if (!this.falling) return;
+
+    const dt = Math.min(delta / 1000, 0.05);
+
+    this.fallProgress = Math.min(
+      this.fallProgress + dt * 0.65,
+      1
+    );
+
+    const angle = this.fallProgress * Math.PI / 2;
+
+    this.el.object3D.rotation.z =
+      this.originalRotation.z + angle;
+
+    if (this.fallProgress >= 1) {
+      this.falling = false;
+    }
+  },
+
+  reset: function () {
+    this.hits = 0;
+    this.lastHit = -Infinity;
+    this.broken = false;
+    this.falling = false;
+    this.fallProgress = 0;
+
+    this.el.object3D.rotation.copy(this.originalRotation);
+
+    this.cracks.forEach(crack => {
+      crack.setAttribute('visible', false);
+    });
+  }
+});
+
+
+// ======================================
+// RESET EVERYTHING WITH B
 // ======================================
 AFRAME.registerComponent('game-reset', {
   init: function () {
-    this.player = document.querySelector('#player');
-    this.rightController = document.querySelector('#rightController');
+    this.player = null;
+    this.rightController = null;
     this.startPositions = [];
+    this.trees = [];
 
     this.onReset = () => this.reset();
 
@@ -491,7 +670,6 @@ AFRAME.registerComponent('game-reset', {
       this.player = document.querySelector('#player');
       this.rightController = document.querySelector('#rightController');
 
-      // Save the original transforms of every movable object.
       document.querySelectorAll('.grabbable').forEach(object => {
         this.startPositions.push({
           object: object,
@@ -500,6 +678,10 @@ AFRAME.registerComponent('game-reset', {
           scale: object.object3D.scale.clone()
         });
       });
+
+      this.trees = Array.from(
+        document.querySelectorAll('[breakable-tree]')
+      );
 
       if (this.rightController) {
         this.rightController.addEventListener(
@@ -513,7 +695,6 @@ AFRAME.registerComponent('game-reset', {
   reset: function () {
     const sceneObject = this.el.object3D;
 
-    // Release anything currently held.
     document.querySelectorAll('[hand-grabber]').forEach(hand => {
       const grabber = hand.components['hand-grabber'];
 
@@ -522,7 +703,6 @@ AFRAME.registerComponent('game-reset', {
       }
     });
 
-    // Reset every movable object to its original transform.
     this.startPositions.forEach(saved => {
       const object = saved.object;
       const obj = object.object3D;
@@ -550,15 +730,26 @@ AFRAME.registerComponent('game-reset', {
         recall.targetPosition.set(0, 0, 0);
         recall.targetRotation.identity();
       }
+
+      const push = object.components['hammer-push'];
+
+      if (push) {
+        push.previousCenter.set(0, 0, 0);
+        push.hasPreviousCenter = false;
+        push.lastObjectHits.clear();
+      }
     });
 
-    // Return player to original starting position.
+    this.trees.forEach(tree => {
+      const component = tree.components['breakable-tree'];
+      if (component) component.reset();
+    });
+
     if (this.player) {
       this.player.object3D.position.set(0, 0, 0);
       this.player.object3D.rotation.set(0, 0, 0);
     }
 
-    // Clear movement input.
     const movement = this.player &&
       this.player.components['vr-movement'];
 
@@ -585,25 +776,47 @@ AFRAME.registerComponent('game-reset', {
 <body>
 
 <div id="instructions">
-<strong>VR WORLD V7</strong><br>
+<strong>VR WORLD V8</strong><br>
 Left joystick: Move<br>
 Right joystick: Turn<br>
 Grip: Grab and throw<br>
 Tap A: Summon hammer<br>
-Grip: Grab hovering hammer<br>
+Tap A again: Recall again<br>
 Press B: Reset everything
 </div>
 
-<a-scene background="color: #87CEEB" game-reset>
+<a-scene
+  background="color: #9BC9E8"
+  game-reset
+  renderer="antialias: true; colorManagement: true; physicallyCorrectLights: true"
+  shadow="type: pcfsoft">
 
-  <a-light type="ambient" intensity="0.7"></a-light>
-  <a-light type="directional" position="-3 8 5" intensity="1.2"></a-light>
+  <a-light type="ambient" color="#DCEBFF" intensity="0.65"></a-light>
 
+  <a-light
+    type="directional"
+    position="-3 8 5"
+    color="#FFF2D6"
+    intensity="1.5"
+    castShadow="true">
+  </a-light>
+
+  <a-light
+    type="point"
+    position="0 5 -3"
+    intensity="0.25"
+    distance="18"
+    color="#D6E9FF">
+  </a-light>
+
+  <!-- GROUND -->
   <a-plane
     rotation="-90 0 0"
     width="100"
     height="100"
-    color="#388E3C">
+    color="#477F43"
+    material="roughness: 1; metalness: 0"
+    shadow="receive: true">
   </a-plane>
 
   <!-- PLAYER -->
@@ -624,39 +837,59 @@ Press B: Reset everything
   </a-entity>
 
 
-  <!-- GRABBABLE OBJECTS -->
-  <a-box class="grabbable"
+  <!-- OBJECTS -->
+  <a-box
+    class="grabbable"
     position="-1 1 -3"
-    color="red"
-    width="0.5" height="0.5" depth="0.5"
+    width="0.5"
+    height="0.5"
+    depth="0.5"
+    color="#D94B43"
+    material="roughness: 0.65; metalness: 0.05"
+    shadow="cast: true; receive: true"
     physics-body="radius: 0.35">
   </a-box>
 
-  <a-sphere class="grabbable"
+  <a-sphere
+    class="grabbable"
     position="0 1 -3"
-    color="blue"
     radius="0.3"
+    color="#2675D8"
+    material="roughness: 0.28; metalness: 0.08"
+    shadow="cast: true; receive: true"
     physics-body="radius: 0.3">
   </a-sphere>
 
-  <a-cylinder class="grabbable"
+  <a-cylinder
+    class="grabbable"
     position="1 1 -3"
-    color="orange"
     radius="0.3"
     height="0.7"
+    color="#E88B36"
+    material="roughness: 0.55"
+    shadow="cast: true; receive: true"
     physics-body="radius: 0.35">
   </a-cylinder>
 
-  <a-box class="grabbable"
+  <a-box
+    class="grabbable"
     position="-2 1 -5"
-    color="#E91E63"
+    width="0.6"
+    height="0.6"
+    depth="0.6"
+    color="#D84E8D"
+    material="roughness: 0.6"
+    shadow="cast: true; receive: true"
     physics-body="radius: 0.35">
   </a-box>
 
-  <a-sphere class="grabbable"
+  <a-sphere
+    class="grabbable"
     position="2 1 -5"
-    color="#FFEB3B"
     radius="0.4"
+    color="#F4D52D"
+    material="roughness: 0.25; metalness: 0.05"
+    shadow="cast: true; receive: true"
     physics-body="radius: 0.4">
   </a-sphere>
 
@@ -665,16 +898,33 @@ Press B: Reset everything
   <a-entity
     id="thorHammer"
     class="grabbable"
-    position="0 1.0 -2"
+    position="0 1 -2"
     physics-body="radius: 0.55"
     hammer-recall
     hammer-push>
 
+    <!-- HANDLE -->
     <a-cylinder
       position="0 0.35 0"
-      radius="0.07"
+      radius="0.065"
       height="0.75"
-      color="#6D4C41">
+      color="#53392C"
+      material="roughness: 0.85">
+    </a-cylinder>
+
+    <!-- HANDLE DETAILS -->
+    <a-cylinder
+      position="0 0.12 0"
+      radius="0.071"
+      height="0.22"
+      color="#241B17">
+    </a-cylinder>
+
+    <a-cylinder
+      position="0 0.57 0"
+      radius="0.071"
+      height="0.16"
+      color="#241B17">
     </a-cylinder>
 
     <a-sphere
@@ -683,61 +933,168 @@ Press B: Reset everything
       color="#8D6E63">
     </a-sphere>
 
+    <!-- METAL HEAD -->
     <a-box
       position="0 0.85 0"
-      width="0.75"
-      height="0.35"
-      depth="0.4"
-      color="#B0BEC5"
-      material="metalness: 0.9; roughness: 0.2">
+      width="0.78"
+      height="0.4"
+      depth="0.43"
+      color="#AAB8C4"
+      material="metalness: 0.92; roughness: 0.22">
     </a-box>
 
     <a-box
       position="0 0.85 0"
-      width="0.35"
-      height="0.42"
-      depth="0.45"
-      color="#CFD8DC"
-      material="metalness: 0.9; roughness: 0.2">
+      width="0.38"
+      height="0.46"
+      depth="0.48"
+      color="#D4DEE6"
+      material="metalness: 0.95; roughness: 0.18">
     </a-box>
+
+    <a-cylinder
+      position="0 0.85 0.245"
+      rotation="90 0 0"
+      radius="0.12"
+      height="0.025"
+      color="#71818D"
+      material="metalness: 0.9; roughness: 0.2">
+    </a-cylinder>
 
   </a-entity>
 
 
-  <!-- TREES: NOT GRABBABLE -->
-  <a-entity position="-5 0 -7">
+  <!-- TREE ONE -->
+  <a-entity
+    position="-5 0 -7"
+    breakable-tree>
+
     <a-cylinder
       position="0 1 0"
       radius="0.25"
       height="2"
-      color="#795548">
+      color="#76503A"
+      material="roughness: 1"
+      shadow="cast: true">
+    </a-cylinder>
+
+    <!-- CRACKS -->
+    <a-cylinder
+      class="tree-crack"
+      visible="false"
+      position="0.05 1.05 0.248"
+      rotation="0 0 30"
+      radius="0.012"
+      height="0.55"
+      color="#24180F">
+    </a-cylinder>
+
+    <a-cylinder
+      class="tree-crack"
+      visible="false"
+      position="-0.08 1.2 0.248"
+      rotation="0 0 -45"
+      radius="0.012"
+      height="0.5"
+      color="#24180F">
+    </a-cylinder>
+
+    <a-cylinder
+      class="tree-crack"
+      visible="false"
+      position="0.02 0.85 0.248"
+      rotation="0 0 75"
+      radius="0.015"
+      height="0.48"
+      color="#24180F">
     </a-cylinder>
 
     <a-cone
       position="0 2.5 0"
       radius-bottom="1.2"
+      radius-top="0.05"
       height="2"
-      color="#1B5E20">
+      color="#246331"
+      material="roughness: 1"
+      shadow="cast: true">
+    </a-cone>
+
+    <a-cone
+      position="0 3.1 0"
+      radius-bottom="0.9"
+      radius-top="0.03"
+      height="1.7"
+      color="#347B3A"
+      material="roughness: 1">
     </a-cone>
   </a-entity>
 
-  <a-entity position="5 0 -8">
+
+  <!-- TREE TWO -->
+  <a-entity
+    position="5 0 -8"
+    breakable-tree>
+
     <a-cylinder
       position="0 1 0"
       radius="0.25"
       height="2"
-      color="#795548">
+      color="#76503A"
+      material="roughness: 1"
+      shadow="cast: true">
+    </a-cylinder>
+
+    <a-cylinder
+      class="tree-crack"
+      visible="false"
+      position="0.05 1.05 0.248"
+      rotation="0 0 30"
+      radius="0.012"
+      height="0.55"
+      color="#24180F">
+    </a-cylinder>
+
+    <a-cylinder
+      class="tree-crack"
+      visible="false"
+      position="-0.08 1.2 0.248"
+      rotation="0 0 -45"
+      radius="0.012"
+      height="0.5"
+      color="#24180F">
+    </a-cylinder>
+
+    <a-cylinder
+      class="tree-crack"
+      visible="false"
+      position="0.02 0.85 0.248"
+      rotation="0 0 75"
+      radius="0.015"
+      height="0.48"
+      color="#24180F">
     </a-cylinder>
 
     <a-cone
       position="0 2.5 0"
       radius-bottom="1.2"
+      radius-top="0.05"
       height="2"
-      color="#1B5E20">
+      color="#246331"
+      material="roughness: 1"
+      shadow="cast: true">
+    </a-cone>
+
+    <a-cone
+      position="0 3.1 0"
+      radius-bottom="0.9"
+      radius-top="0.03"
+      height="1.7"
+      color="#347B3A"
+      material="roughness: 1">
     </a-cone>
   </a-entity>
 
-  <a-sky color="#87CEEB"></a-sky>
+  <a-sky color="#9BC9E8"></a-sky>
 
 </a-scene>
 </body>
