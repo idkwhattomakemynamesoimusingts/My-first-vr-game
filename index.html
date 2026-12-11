@@ -12,6 +12,7 @@
       margin: 0;
       font-family: Arial, sans-serif;
     }
+
     .title {
       position: fixed;
       top: 15px;
@@ -24,6 +25,136 @@
       pointer-events: none;
     }
   </style>
+
+  <script>
+    AFRAME.registerComponent('vr-movement', {
+      schema: {
+        speed: {default: 3},
+        turnSpeed: {default: 90}
+      },
+
+      init: function () {
+        this.rig = this.el;
+        this.camera = document.querySelector('#camera');
+
+        this.leftX = 0;
+        this.leftY = 0;
+        this.rightX = 0;
+
+        this.keys = {};
+
+        window.addEventListener('keydown', e => {
+          this.keys[e.key.toLowerCase()] = true;
+        });
+
+        window.addEventListener('keyup', e => {
+          this.keys[e.key.toLowerCase()] = false;
+        });
+
+        this.onAxis = (event) => {
+          const hand = event.target.getAttribute('hand');
+
+          if (!event.detail || !event.detail.axis) return;
+
+          const axis = event.detail.axis;
+
+          if (hand === 'left') {
+            this.leftX = axis[2] || 0;
+            this.leftY = axis[3] || 0;
+          }
+
+          if (hand === 'right') {
+            this.rightX = axis[2] || 0;
+          }
+        };
+
+        this.onConnected = (event) => {
+          event.target.addEventListener(
+            'axismove',
+            this.onAxis
+          );
+        };
+
+        this.controllers = document.querySelectorAll(
+          '[hand-controls]'
+        );
+
+        this.controllers.forEach(controller => {
+          controller.addEventListener(
+            'controllerconnected',
+            this.onConnected
+          );
+        });
+
+        this.el.sceneEl.addEventListener(
+          'enter-vr',
+          () => {
+            this.leftX = 0;
+            this.leftY = 0;
+            this.rightX = 0;
+          }
+        );
+      },
+
+      tick: function (time, delta) {
+        const dt = Math.min(delta / 1000, 0.05);
+
+        let x = this.leftX;
+        let z = this.leftY;
+
+        // Desktop keyboard fallback
+        if (this.keys['w']) z -= 1;
+        if (this.keys['s']) z += 1;
+        if (this.keys['a']) x -= 1;
+        if (this.keys['d']) x += 1;
+
+        if (this.keys['arrowleft']) {
+          this.rig.object3D.rotation.y +=
+            THREE.MathUtils.degToRad(this.data.turnSpeed * dt);
+        }
+
+        if (this.keys['arrowright']) {
+          this.rig.object3D.rotation.y -=
+            THREE.MathUtils.degToRad(this.data.turnSpeed * dt);
+        }
+
+        // Ignore tiny joystick drift
+        if (Math.abs(x) < 0.15) x = 0;
+        if (Math.abs(z) < 0.15) z = 0;
+
+        // Normalize diagonal movement
+        const length = Math.sqrt(x*x + z*z);
+
+        if (length > 1) {
+          x /= length;
+          z /= length;
+        }
+
+        // Move relative to the direction the player faces
+        const rotation = this.rig.object3D.rotation.y;
+
+        const moveX =
+          (x * Math.cos(rotation) + z * Math.sin(rotation));
+
+        const moveZ =
+          (-x * Math.sin(rotation) + z * Math.cos(rotation));
+
+        this.rig.object3D.position.x +=
+          moveX * this.data.speed * dt;
+
+        this.rig.object3D.position.z +=
+          moveZ * this.data.speed * dt;
+
+        // Right joystick smooth turning
+        if (Math.abs(this.rightX) > 0.15) {
+          this.rig.object3D.rotation.y -=
+            this.rightX *
+            THREE.MathUtils.degToRad(this.data.turnSpeed) *
+            dt;
+        }
+      }
+    });
+  </script>
 </head>
 
 <body>
@@ -31,14 +162,15 @@
 <div class="title">
   <h2>VR Sandbox</h2>
   <p>Welcome to your first VR game!</p>
+  <p>Left stick: Move | Right stick: Turn</p>
 </div>
 
 <a-scene
   background="color: #87CEEB"
   renderer="antialias: true">
 
-  <!-- Lighting -->
   <a-light type="ambient" intensity="1"></a-light>
+
   <a-light
     type="directional"
     position="2 8 4"
@@ -54,19 +186,27 @@
     color="#398442">
   </a-plane>
 
-  <!-- Player camera -->
-  <a-entity position="0 0 0">
-    <a-camera position="0 1.6 0">
+  <!-- Player rig -->
+  <a-entity
+    id="player"
+    vr-movement="speed: 3; turnSpeed: 90">
+
+    <a-camera
+      id="camera"
+      position="0 1.6 0">
     </a-camera>
+
   </a-entity>
 
   <!-- VR Controllers -->
   <a-entity
+    hand-controls="hand: left"
     laser-controls="hand: left"
     raycaster="objects: .interactive">
   </a-entity>
 
   <a-entity
+    hand-controls="hand: right"
     laser-controls="hand: right"
     raycaster="objects: .interactive">
   </a-entity>
@@ -98,7 +238,7 @@
     color="orange">
   </a-cylinder>
 
-  <!-- Trees -->
+  <!-- Tree -->
   <a-cylinder
     position="5 1 -7"
     radius="0.3"
