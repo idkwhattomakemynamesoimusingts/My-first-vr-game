@@ -4,7 +4,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>VR World V8</title>
+<title>VR World V9</title>
 <script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
 
 <style>
@@ -30,7 +30,8 @@ body {
 <script>
 
 // ======================================
-// HI REMONCOLOUS
+// PLAYER MOVEMENT
+// MOVES RELATIVE TO HEADSET DIRECTION
 // ======================================
 AFRAME.registerComponent('vr-movement', {
   schema: {
@@ -44,13 +45,22 @@ AFRAME.registerComponent('vr-movement', {
     this.rightX = 0;
     this.keys = {};
 
-    this.onDown = e => this.keys[e.key.toLowerCase()] = true;
-    this.onUp = e => this.keys[e.key.toLowerCase()] = false;
+    this.camera = null;
+
+    this.onDown = e => {
+      this.keys[e.key.toLowerCase()] = true;
+    };
+
+    this.onUp = e => {
+      this.keys[e.key.toLowerCase()] = false;
+    };
 
     window.addEventListener('keydown', this.onDown);
     window.addEventListener('keyup', this.onUp);
 
     this.el.sceneEl.addEventListener('loaded', () => {
+      this.camera = document.querySelector('a-camera');
+
       const left = document.querySelector('#leftController');
       const right = document.querySelector('#rightController');
 
@@ -92,19 +102,56 @@ AFRAME.registerComponent('vr-movement', {
     }
 
     const rig = this.el.object3D;
-    const rotation = rig.rotation.y;
 
-    const forwardX = -Math.sin(rotation);
-    const forwardZ = -Math.cos(rotation);
-    const rightX = Math.cos(rotation);
-    const rightZ = -Math.sin(rotation);
+    // Use the camera's world direction, not controller direction.
+    const camera = this.camera || document.querySelector('a-camera');
 
-    const speed = this.data.speed * dt;
+    let forward = new THREE.Vector3(0, 0, -1);
+    let right = new THREE.Vector3(1, 0, 0);
 
-    rig.position.x += (rightX * x + forwardX * -y) * speed;
-    rig.position.z += (rightZ * x + forwardZ * -y) * speed;
+    if (camera) {
+      const rotation = camera.object3D.getWorldQuaternion(
+        new THREE.Quaternion()
+      );
+
+      forward.applyQuaternion(rotation);
+      right.applyQuaternion(rotation);
+    } else {
+      forward.set(
+        -Math.sin(rig.rotation.y),
+        0,
+        -Math.cos(rig.rotation.y)
+      );
+
+      right.set(
+        Math.cos(rig.rotation.y),
+        0,
+        -Math.sin(rig.rotation.y)
+      );
+    }
+
+    forward.y = 0;
+    right.y = 0;
+
+    forward.normalize();
+    right.normalize();
+
+    const movement = new THREE.Vector3();
+
+    movement.addScaledVector(right, x);
+    movement.addScaledVector(forward, -y);
+
+    if (movement.lengthSq() > 1) {
+      movement.normalize();
+    }
+
+    rig.position.addScaledVector(
+      movement,
+      this.data.speed * dt
+    );
 
     let turn = this.rightX;
+
     if (Math.abs(turn) < 0.2) turn = 0;
 
     rig.rotation.y -=
@@ -119,7 +166,7 @@ AFRAME.registerComponent('vr-movement', {
 
 
 // ======================================
-// PHYSICS
+// BASIC PHYSICS
 // ======================================
 AFRAME.registerComponent('physics-body', {
   schema: {
@@ -149,8 +196,12 @@ AFRAME.registerComponent('physics-body', {
 
     obj.position.addScaledVector(this.velocity, dt);
 
-    if (obj.position.y < this.data.radius) {
-      obj.position.y = this.data.radius;
+    // The hammer's origin is at the bottom of its handle.
+    const isHammer = this.el.id === 'thorHammer';
+    const groundHeight = isHammer ? 0.04 : this.data.radius;
+
+    if (obj.position.y < groundHeight) {
+      obj.position.y = groundHeight;
 
       if (this.velocity.y < -1) {
         this.velocity.y *= -0.12;
@@ -158,9 +209,6 @@ AFRAME.registerComponent('physics-body', {
         this.velocity.y = 0;
       }
 
-      const isHammer = this.el.id === 'thorHammer';
-
-      // Hammer friction is 10% of its previous friction.
       const friction = Math.pow(
         isHammer ? 0.9919 : 0.919,
         dt * 60
@@ -169,7 +217,6 @@ AFRAME.registerComponent('physics-body', {
       this.velocity.x *= friction;
       this.velocity.z *= friction;
 
-      // Stop tiny movements so objects settle.
       if (
         Math.abs(this.velocity.x) < 0.035 &&
         Math.abs(this.velocity.z) < 0.035 &&
@@ -179,18 +226,428 @@ AFRAME.registerComponent('physics-body', {
       }
     }
 
-    // Air resistance.
     this.velocity.multiplyScalar(Math.pow(0.999, dt * 60));
   }
 });
 
 
 // ======================================
+// VOXEL SANDBOX
+// 1000 INDIVIDUAL INSTANCES
+// CENTRALIZED PHYSICS
+// ======================================
+AFRAME.registerComponent('voxel-sandbox', {
+  init: function () {
+    this.cubes = [];
+    this.mesh = null;
+
+    this.cubeSize = 0.13;
+    this.spacing = 0.132;
+    this.center = new THREE.Vector3(3.1, 0, -5.0);
+
+    this.physicsAccumulator = 0;
+    this.physicsStep = 1 / 30;
+
+    this.tempMatrix = new THREE.Matrix4();
+    this.tempQuaternion = new THREE.Quaternion();
+    this.tempScale = new THREE.Vector3(
+      this.cubeSize,
+      this.cubeSize,
+      this.cubeSize
+    );
+
+    this.tempPosition = new THREE.Vector3();
+
+    this.createStructure();
+  },
+
+  createStructure: function () {
+    const geometry = new THREE.BoxGeometry(1, 1, 1);
+
+    const material = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.72,
+      metalness: 0.02
+    });
+
+    this.mesh = new THREE.InstancedMesh(
+      geometry,
+      material,
+      1000
+    );
+
+    this.mesh.name = 'VoxelSandbox';
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
+    this.mesh.frustumCulled = false;
+
+    const colors = [
+      0xE84A4A,
+      0xE98B38,
+      0xE8CF45,
+      0x50B96A,
+      0x3987D8,
+      0x9259CC,
+      0xD95B9C,
+      0xE5E5E5
+    ];
+
+    let index = 0;
+
+    for (let y = 0; y < 10; y++) {
+      for (let x = 0; x < 10; x++) {
+        for (let z = 0; z < 10; z++) {
+          const position = new THREE.Vector3(
+            this.center.x + (x - 4.5) * this.spacing,
+            this.cubeSize / 2 + y * this.spacing,
+            this.center.z + (z - 4.5) * this.spacing
+          );
+
+          const colorIndex = (x + y + z) % colors.length;
+
+          const cube = {
+            id: index,
+            position: position.clone(),
+            initialPosition: position.clone(),
+            velocity: new THREE.Vector3(),
+            offset: new THREE.Vector3(),
+            previousPosition: position.clone(),
+            heldBy: null,
+            color: colors[colorIndex]
+          };
+
+          this.cubes.push(cube);
+
+          this.mesh.setColorAt(
+            index,
+            new THREE.Color(cube.color)
+          );
+
+          this.writeCubeMatrix(cube);
+
+          index++;
+        }
+      }
+    }
+
+    this.mesh.instanceMatrix.needsUpdate = true;
+
+    this.el.object3D.add(this.mesh);
+  },
+
+  writeCubeMatrix: function (cube) {
+    this.tempMatrix.compose(
+      cube.position,
+      this.tempQuaternion,
+      this.tempScale
+    );
+
+    this.mesh.setMatrixAt(cube.id, this.tempMatrix);
+  },
+
+  findNearest: function (position, maxDistance) {
+    let closest = null;
+    let closestDistance = maxDistance;
+
+    for (const cube of this.cubes) {
+      if (cube.heldBy) continue;
+
+      const distance = cube.position.distanceTo(position);
+
+      if (distance < closestDistance) {
+        closest = cube;
+        closestDistance = distance;
+      }
+    }
+
+    return closest;
+  },
+
+  grabCube: function (cube, controller) {
+    if (!cube || cube.heldBy) return;
+
+    const handPosition = controller.object3D.getWorldPosition(
+      new THREE.Vector3()
+    );
+
+    cube.heldBy = controller;
+    cube.velocity.set(0, 0, 0);
+
+    cube.offset.subVectors(
+      cube.position,
+      handPosition
+    );
+
+    cube.previousPosition.copy(cube.position);
+  },
+
+  releaseCube: function (cube, velocity) {
+    if (!cube) return;
+
+    cube.heldBy = null;
+    cube.velocity.copy(velocity);
+    cube.velocity.clampLength(0, 12);
+  },
+
+  applyHammerImpact: function (hammerPosition, velocity, held) {
+    const speed = velocity.length();
+
+    if (speed < 0.12) return 0;
+
+    let totalReaction = 0;
+
+    for (const cube of this.cubes) {
+      if (cube.heldBy) continue;
+
+      const direction = new THREE.Vector3().subVectors(
+        cube.position,
+        hammerPosition
+      );
+
+      const distance = direction.length();
+      const minimum = this.cubeSize * 0.5 + 0.48;
+
+      if (distance > minimum) continue;
+
+      if (distance > 0.001) {
+        direction.normalize();
+      } else {
+        direction.copy(velocity).normalize();
+      }
+
+      const push = Math.min(speed * 0.55, 8);
+
+      cube.velocity.addScaledVector(direction, push);
+      cube.velocity.clampLength(0, 14);
+
+      totalReaction += push;
+
+      // Separate the cube slightly from the hammer.
+      cube.position.addScaledVector(
+        direction,
+        Math.min(minimum - distance, 0.04)
+      );
+    }
+
+    return totalReaction;
+  },
+
+  reset: function () {
+    for (const cube of this.cubes) {
+      cube.position.copy(cube.initialPosition);
+      cube.velocity.set(0, 0, 0);
+      cube.heldBy = null;
+      cube.offset.set(0, 0, 0);
+      cube.previousPosition.copy(cube.position);
+    }
+
+    this.updateMatrices();
+  },
+
+  updateMatrices: function () {
+    for (const cube of this.cubes) {
+      this.writeCubeMatrix(cube);
+    }
+
+    this.mesh.instanceMatrix.needsUpdate = true;
+  },
+
+  buildSpatialHash: function () {
+    const map = new Map();
+    const cellSize = this.cubeSize * 2.05;
+
+    for (const cube of this.cubes) {
+      if (cube.heldBy) continue;
+
+      const x = Math.floor(cube.position.x / cellSize);
+      const y = Math.floor(cube.position.y / cellSize);
+      const z = Math.floor(cube.position.z / cellSize);
+
+      const key = `${x},${y},${z}`;
+
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(cube);
+    }
+
+    return {map, cellSize};
+  },
+
+  resolveCubeCollisions: function () {
+    const hash = this.buildSpatialHash();
+    const map = hash.map;
+    const cellSize = hash.cellSize;
+
+    const half = this.cubeSize / 2;
+
+    for (const cube of this.cubes) {
+      if (cube.heldBy) continue;
+
+      const cx = Math.floor(cube.position.x / cellSize);
+      const cy = Math.floor(cube.position.y / cellSize);
+      const cz = Math.floor(cube.position.z / cellSize);
+
+      for (let x = -1; x <= 1; x++) {
+        for (let y = -1; y <= 1; y++) {
+          for (let z = -1; z <= 1; z++) {
+            const key = `${cx + x},${cy + y},${cz + z}`;
+            const bucket = map.get(key);
+
+            if (!bucket) continue;
+
+            for (const other of bucket) {
+              if (other.id <= cube.id || other.heldBy) continue;
+
+              const dx = other.position.x - cube.position.x;
+              const dy = other.position.y - cube.position.y;
+              const dz = other.position.z - cube.position.z;
+
+              const ox = this.cubeSize - Math.abs(dx);
+              const oy = this.cubeSize - Math.abs(dy);
+              const oz = this.cubeSize - Math.abs(dz);
+
+              if (ox <= 0 || oy <= 0 || oz <= 0) continue;
+
+              // Resolve along the smallest overlap axis.
+              if (ox <= oy && ox <= oz) {
+                const sign = dx >= 0 ? 1 : -1;
+                const amount = ox * 0.5;
+
+                cube.position.x -= sign * amount;
+                other.position.x += sign * amount;
+
+                const relative = other.velocity.x - cube.velocity.x;
+
+                if (relative * sign < 0) {
+                  const impulse = relative * 0.48;
+
+                  cube.velocity.x += impulse;
+                  other.velocity.x -= impulse;
+                }
+
+              } else if (oy <= ox && oy <= oz) {
+                const sign = dy >= 0 ? 1 : -1;
+                const amount = oy * 0.5;
+
+                cube.position.y -= sign * amount;
+                other.position.y += sign * amount;
+
+                const relative = other.velocity.y - cube.velocity.y;
+
+                if (relative * sign < 0) {
+                  const impulse = relative * 0.48;
+
+                  cube.velocity.y += impulse;
+                  other.velocity.y -= impulse;
+                }
+
+              } else {
+                const sign = dz >= 0 ? 1 : -1;
+                const amount = oz * 0.5;
+
+                cube.position.z -= sign * amount;
+                other.position.z += sign * amount;
+
+                const relative = other.velocity.z - cube.velocity.z;
+
+                if (relative * sign < 0) {
+                  const impulse = relative * 0.48;
+
+                  cube.velocity.z += impulse;
+                  other.velocity.z -= impulse;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+
+  simulate: function (dt) {
+    for (const cube of this.cubes) {
+      if (cube.heldBy) {
+        const handPosition = cube.heldBy.object3D.getWorldPosition(
+          new THREE.Vector3()
+        );
+
+        cube.position.copy(handPosition).add(cube.offset);
+        cube.velocity.set(0, 0, 0);
+        continue;
+      }
+
+      cube.velocity.y -= 9.8 * dt;
+
+      cube.position.addScaledVector(
+        cube.velocity,
+        dt
+      );
+
+      const floor = this.cubeSize / 2;
+
+      if (cube.position.y < floor) {
+        cube.position.y = floor;
+
+        if (cube.velocity.y < -1) {
+          cube.velocity.y *= -0.08;
+        } else {
+          cube.velocity.y = 0;
+        }
+
+        cube.velocity.x *= 0.86;
+        cube.velocity.z *= 0.86;
+
+        if (
+          Math.abs(cube.velocity.x) < 0.025 &&
+          Math.abs(cube.velocity.z) < 0.025 &&
+          Math.abs(cube.velocity.y) < 0.04
+        ) {
+          cube.velocity.set(0, 0, 0);
+        }
+      }
+
+      cube.velocity.multiplyScalar(0.998);
+    }
+
+    this.resolveCubeCollisions();
+
+    // Keep cubes above the ground.
+    for (const cube of this.cubes) {
+      if (cube.heldBy) continue;
+
+      const floor = this.cubeSize / 2;
+
+      if (cube.position.y < floor) {
+        cube.position.y = floor;
+        cube.velocity.y = Math.max(0, cube.velocity.y);
+      }
+    }
+  },
+
+  tick: function (time, delta) {
+    const dt = Math.min(delta / 1000, 0.05);
+    if (!dt) return;
+
+    this.physicsAccumulator += dt;
+
+    while (this.physicsAccumulator >= this.physicsStep) {
+      this.simulate(this.physicsStep);
+      this.physicsAccumulator -= this.physicsStep;
+    }
+
+    this.updateMatrices();
+  }
+});
+
+
+// ======================================
 // GRAB AND THROW
+// SUPPORTS NORMAL OBJECTS AND VOXELS
 // ======================================
 AFRAME.registerComponent('hand-grabber', {
   init: function () {
     this.held = null;
+    this.heldVoxel = null;
+
     this.previousPosition = new THREE.Vector3();
     this.handVelocity = new THREE.Vector3();
     this.hasPreviousPosition = false;
@@ -222,7 +679,7 @@ AFRAME.registerComponent('hand-grabber', {
   },
 
   grab: function () {
-    if (this.held) return;
+    if (this.held || this.heldVoxel) return;
 
     const handPosition = this.el.object3D.getWorldPosition(
       new THREE.Vector3()
@@ -247,6 +704,25 @@ AFRAME.registerComponent('hand-grabber', {
       }
     });
 
+    const scene = this.el.sceneEl;
+    const sandbox = scene.components['voxel-sandbox'];
+
+    const nearestVoxel = sandbox
+      ? sandbox.findNearest(handPosition, closestDistance)
+      : null;
+
+    if (nearestVoxel) {
+      const voxelDistance = handPosition.distanceTo(
+        nearestVoxel.position
+      );
+
+      if (voxelDistance < closestDistance) {
+        this.heldVoxel = nearestVoxel;
+        sandbox.grabCube(nearestVoxel, this.el);
+        return;
+      }
+    }
+
     if (!closest) return;
 
     this.held = closest;
@@ -269,6 +745,20 @@ AFRAME.registerComponent('hand-grabber', {
   },
 
   release: function () {
+    if (this.heldVoxel) {
+      const sandbox = this.el.sceneEl.components['voxel-sandbox'];
+
+      if (sandbox) {
+        sandbox.releaseCube(
+          this.heldVoxel,
+          this.handVelocity.clone().multiplyScalar(1.5)
+        );
+      }
+
+      this.heldVoxel = null;
+      return;
+    }
+
     if (!this.held) return;
 
     const object = this.held;
@@ -295,7 +785,6 @@ AFRAME.registerComponent('hand-grabber', {
 // ======================================
 // HAMMER RECALL
 // TAP A TO SUMMON
-// CAN SUMMON AGAIN WHILE HOVERING
 // ======================================
 AFRAME.registerComponent('hammer-recall', {
   init: function () {
@@ -305,7 +794,6 @@ AFRAME.registerComponent('hammer-recall', {
     this.targetRotation = new THREE.Quaternion();
 
     this.rightController = null;
-
     this.onPress = () => this.startRecall();
 
     this.el.sceneEl.addEventListener('loaded', () => {
@@ -328,7 +816,6 @@ AFRAME.registerComponent('hammer-recall', {
     const controller = this.rightController;
     if (!controller) return;
 
-    // Save hand position at the instant A is pressed.
     this.targetPosition.copy(
       controller.object3D.getWorldPosition(new THREE.Vector3())
     );
@@ -344,9 +831,7 @@ AFRAME.registerComponent('hammer-recall', {
 
     const body = this.el.components['physics-body'];
 
-    if (body) {
-      body.velocity.set(0, 0, 0);
-    }
+    if (body) body.velocity.set(0, 0, 0);
   },
 
   stopRecall: function () {
@@ -359,9 +844,7 @@ AFRAME.registerComponent('hammer-recall', {
 
     const body = this.el.components['physics-body'];
 
-    if (body) {
-      body.velocity.set(0, 0, 0);
-    }
+    if (body) body.velocity.set(0, 0, 0);
   },
 
   tick: function (time, delta) {
@@ -414,9 +897,7 @@ AFRAME.registerComponent('hammer-recall', {
 
       const body = this.el.components['physics-body'];
 
-      if (body) {
-        body.velocity.set(0, 0, 0);
-      }
+      if (body) body.velocity.set(0, 0, 0);
     }
   },
 
@@ -432,8 +913,9 @@ AFRAME.registerComponent('hammer-recall', {
 
 
 // ======================================
-// HAMMER PUSHES OBJECTS
-// WORKS WHILE HELD OR THROWN
+// HAMMER PUSH
+// PUSHES OBJECTS AND VOXELS
+// LOOSE HAMMER RECEIVES REACTION
 // ======================================
 AFRAME.registerComponent('hammer-push', {
   init: function () {
@@ -450,7 +932,6 @@ AFRAME.registerComponent('hammer-push', {
 
     hammer.updateMatrixWorld(true);
 
-    // Approximate center of the hammer head.
     const hammerCenter = hammer.localToWorld(
       new THREE.Vector3(0, 0.85, 0)
     );
@@ -490,12 +971,7 @@ AFRAME.registerComponent('hammer-push', {
 
     const speed = impactVelocity.length();
 
-    // A held hammer can gently push objects when placed against them.
-    if (held && speed < 0.12) {
-      impactVelocity.set(0, 0, 0);
-    } else if (speed < 0.12) {
-      return;
-    }
+    if (speed < 0.12) return;
 
     document.querySelectorAll('.grabbable').forEach(object => {
       if (object === this.el) return;
@@ -526,34 +1002,65 @@ AFRAME.registerComponent('hammer-push', {
       if (distance >= minimum) return;
 
       const lastHit = this.lastObjectHits.get(object) || -Infinity;
-
       if (time - lastHit < 90) return;
 
       this.lastObjectHits.set(object, time);
 
       if (distance > 0.001) {
         direction.normalize();
-      } else if (impactVelocity.lengthSq() > 0.001) {
-        direction.copy(impactVelocity).normalize();
       } else {
-        direction.set(0, 1, 0);
+        direction.copy(impactVelocity).normalize();
       }
 
-      // Separate overlapping objects.
       const penetration = Math.min(minimum - distance, 0.1);
 
-      obj.position.addScaledVector(direction, penetration);
+      // Convert world displacement to the object's parent space.
+      const worldPosition = obj.getWorldPosition(
+        new THREE.Vector3()
+      );
 
-      // Gentle pressure when resting; stronger impact when moving.
-      const pushStrength = held
-        ? Math.max(speed * 0.65, 0.45)
-        : Math.min(speed * 0.85, 10);
+      worldPosition.addScaledVector(direction, penetration);
+
+      obj.parent.worldToLocal(worldPosition);
+      obj.position.copy(worldPosition);
+
+      const pushStrength = Math.min(speed * 0.65, 10);
 
       body.velocity.addScaledVector(direction, pushStrength);
       body.velocity.clampLength(0, 16);
+
+      // A loose hammer gets an opposite reaction.
+      if (!held) {
+        hammerBody.velocity.addScaledVector(
+          direction,
+          -pushStrength * 0.45
+        );
+
+        hammerBody.velocity.clampLength(0, 16);
+      }
     });
 
-    // Check for tree impacts.
+    // Voxel impacts.
+    const sandbox = this.el.sceneEl.components['voxel-sandbox'];
+
+    if (sandbox) {
+      const reaction = sandbox.applyHammerImpact(
+        hammerCenter,
+        impactVelocity,
+        held
+      );
+
+      if (!held && reaction > 0) {
+        const direction = impactVelocity.clone().normalize();
+
+        hammerBody.velocity.addScaledVector(
+          direction,
+          -Math.min(reaction * 0.002, 2)
+        );
+      }
+    }
+
+    // Tree impacts.
     document.querySelectorAll('[breakable-tree]').forEach(tree => {
       const treeComponent = tree.components['breakable-tree'];
 
@@ -568,7 +1075,7 @@ AFRAME.registerComponent('hammer-push', {
       const distance = hammerCenter.distanceTo(trunkPosition);
 
       if (distance < hammerBody.data.radius + 0.35) {
-        treeComponent.hit(speed, time);
+        treeComponent.hit(speed, time, hammerCenter);
       }
     });
   }
@@ -576,7 +1083,8 @@ AFRAME.registerComponent('hammer-push', {
 
 
 // ======================================
-// TREE DAMAGE: THREE HITS
+// PROCEDURAL TREE CRACKS
+// 10 CRACK PATTERNS PER HIT
 // ======================================
 AFRAME.registerComponent('breakable-tree', {
   init: function () {
@@ -585,13 +1093,94 @@ AFRAME.registerComponent('breakable-tree', {
     this.broken = false;
     this.falling = false;
 
-    this.originalRotation = this.el.object3D.rotation.clone();
-    this.fallProgress = 0;
+    this.originalQuaternion = this.el.object3D.quaternion.clone();
 
-    this.cracks = this.el.querySelectorAll('.tree-crack');
+    this.fallProgress = 0;
+    this.fallAxis = new THREE.Vector3(1, 0, 0);
+
+    this.crackObjects = [];
+
+    this.crackMaterial = new THREE.LineBasicMaterial({
+      color: 0x24170F,
+      transparent: true,
+      opacity: 0.95
+    });
   },
 
-  hit: function (speed, time) {
+  addCracks: function (hitNumber) {
+    const root = this.el.object3D;
+
+    // Ten branching crack patterns for each hit.
+    for (let i = 0; i < 10; i++) {
+      const angle = (
+        i * 2.39996 +
+        hitNumber * 0.73
+      ) % (Math.PI * 2);
+
+      const startY = 0.48 + Math.random() * 1.05;
+
+      const points = [];
+
+      const steps = 5;
+
+      for (let j = 0; j <= steps; j++) {
+        const t = j / steps;
+
+        const around = angle + Math.sin(t * 7 + i) * 0.15;
+        const y = startY + t * (0.2 + Math.random() * 0.3);
+
+        const radius = 0.252;
+
+        points.push(new THREE.Vector3(
+          Math.cos(around) * radius,
+          y,
+          Math.sin(around) * radius
+        ));
+      }
+
+      const geometry = new THREE.BufferGeometry().setFromPoints(points);
+
+      const line = new THREE.Line(
+        geometry,
+        this.crackMaterial
+      );
+
+      root.add(line);
+      this.crackObjects.push(line);
+
+      // Small branching splits.
+      for (let branch = 0; branch < 2; branch++) {
+        const start = points[1 + branch * 2];
+
+        const branchPoints = [
+          start.clone(),
+          new THREE.Vector3(
+            start.x + Math.cos(angle + branch) * 0.045,
+            start.y + 0.07,
+            start.z + Math.sin(angle + branch) * 0.045
+          ),
+          new THREE.Vector3(
+            start.x + Math.cos(angle + branch) * 0.08,
+            start.y + 0.13,
+            start.z + Math.sin(angle + branch) * 0.08
+          )
+        ];
+
+        const branchGeometry =
+          new THREE.BufferGeometry().setFromPoints(branchPoints);
+
+        const branchLine = new THREE.Line(
+          branchGeometry,
+          this.crackMaterial
+        );
+
+        root.add(branchLine);
+        this.crackObjects.push(branchLine);
+      }
+    }
+  },
+
+  hit: function (speed, time, hammerPosition) {
     if (this.broken) return;
     if (speed < 1.25) return;
     if (time - this.lastHit < 450) return;
@@ -599,23 +1188,48 @@ AFRAME.registerComponent('breakable-tree', {
     this.lastHit = time;
     this.hits++;
 
-    const crack = this.cracks[this.hits - 1];
-
-    if (crack) {
-      crack.setAttribute('visible', true);
-    }
+    this.addCracks(this.hits);
 
     if (this.hits >= 3) {
-      this.breakTree();
+      this.breakTree(hammerPosition);
     }
   },
 
-  breakTree: function () {
+  breakTree: function (hammerPosition) {
     if (this.broken) return;
 
     this.broken = true;
     this.falling = true;
     this.fallProgress = 0;
+
+    // Fall away from the final impact.
+    const treePosition = this.el.object3D.getWorldPosition(
+      new THREE.Vector3()
+    );
+
+    const direction = new THREE.Vector3(
+      treePosition.x - hammerPosition.x,
+      0,
+      treePosition.z - hammerPosition.z
+    );
+
+    if (direction.lengthSq() < 0.001) {
+      direction.set(0, 0, -1);
+    }
+
+    direction.normalize();
+
+    // Convert the fall direction into tree-local space.
+    const parentRotation = this.el.object3D.parent
+      .getWorldQuaternion(new THREE.Quaternion());
+
+    direction.applyQuaternion(parentRotation.invert());
+
+    this.fallAxis.set(
+      direction.z,
+      0,
+      -direction.x
+    ).normalize();
   },
 
   tick: function (time, delta) {
@@ -624,14 +1238,22 @@ AFRAME.registerComponent('breakable-tree', {
     const dt = Math.min(delta / 1000, 0.05);
 
     this.fallProgress = Math.min(
-      this.fallProgress + dt * 0.65,
+      this.fallProgress + dt * 0.42,
       1
     );
 
-    const angle = this.fallProgress * Math.PI / 2;
+    // Accelerating fall rather than linear rotation.
+    const t = this.fallProgress;
+    const eased = t * t * (3 - 2 * t);
 
-    this.el.object3D.rotation.z =
-      this.originalRotation.z + angle;
+    const angle = eased * Math.PI / 2;
+
+    const fallRotation = new THREE.Quaternion()
+      .setFromAxisAngle(this.fallAxis, angle);
+
+    this.el.object3D.quaternion.copy(
+      this.originalQuaternion
+    ).multiply(fallRotation);
 
     if (this.fallProgress >= 1) {
       this.falling = false;
@@ -645,11 +1267,20 @@ AFRAME.registerComponent('breakable-tree', {
     this.falling = false;
     this.fallProgress = 0;
 
-    this.el.object3D.rotation.copy(this.originalRotation);
+    this.el.object3D.quaternion.copy(
+      this.originalQuaternion
+    );
 
-    this.cracks.forEach(crack => {
-      crack.setAttribute('visible', false);
+    this.crackObjects.forEach(object => {
+      object.parent.remove(object);
+      object.geometry.dispose();
     });
+
+    this.crackObjects = [];
+  },
+
+  remove: function () {
+    this.crackMaterial.dispose();
   }
 });
 
@@ -668,7 +1299,10 @@ AFRAME.registerComponent('game-reset', {
 
     this.el.addEventListener('loaded', () => {
       this.player = document.querySelector('#player');
-      this.rightController = document.querySelector('#rightController');
+
+      this.rightController = document.querySelector(
+        '#rightController'
+      );
 
       document.querySelectorAll('.grabbable').forEach(object => {
         this.startPositions.push({
@@ -700,6 +1334,7 @@ AFRAME.registerComponent('game-reset', {
 
       if (grabber) {
         grabber.held = null;
+        grabber.heldVoxel = null;
       }
     });
 
@@ -745,6 +1380,10 @@ AFRAME.registerComponent('game-reset', {
       if (component) component.reset();
     });
 
+    const sandbox = this.el.components['voxel-sandbox'];
+
+    if (sandbox) sandbox.reset();
+
     if (this.player) {
       this.player.object3D.position.set(0, 0, 0);
       this.player.object3D.rotation.set(0, 0, 0);
@@ -776,22 +1415,28 @@ AFRAME.registerComponent('game-reset', {
 <body>
 
 <div id="instructions">
-<strong>VR WORLD V8</strong><br>
+<strong>VR WORLD V9</strong><br>
 Left joystick: Move<br>
 Right joystick: Turn<br>
 Grip: Grab and throw<br>
 Tap A: Summon hammer<br>
 Tap A again: Recall again<br>
+Grab cubes: Move individual cubes<br>
 Press B: Reset everything
 </div>
 
 <a-scene
   background="color: #9BC9E8"
   game-reset
+  voxel-sandbox
   renderer="antialias: true; colorManagement: true; physicallyCorrectLights: true"
   shadow="type: pcfsoft">
 
-  <a-light type="ambient" color="#DCEBFF" intensity="0.65"></a-light>
+  <a-light
+    type="ambient"
+    color="#DCEBFF"
+    intensity="0.65">
+  </a-light>
 
   <a-light
     type="directional"
@@ -820,7 +1465,10 @@ Press B: Reset everything
   </a-plane>
 
   <!-- PLAYER -->
-  <a-entity id="player" vr-movement="speed: 2.25; turnSpeed: 75">
+  <a-entity
+    id="player"
+    vr-movement="speed: 2.25; turnSpeed: 75">
+
     <a-camera position="0 1.6 0"></a-camera>
 
     <a-entity
@@ -903,7 +1551,6 @@ Press B: Reset everything
     hammer-recall
     hammer-push>
 
-    <!-- HANDLE -->
     <a-cylinder
       position="0 0.35 0"
       radius="0.065"
@@ -912,7 +1559,6 @@ Press B: Reset everything
       material="roughness: 0.85">
     </a-cylinder>
 
-    <!-- HANDLE DETAILS -->
     <a-cylinder
       position="0 0.12 0"
       radius="0.071"
@@ -933,7 +1579,6 @@ Press B: Reset everything
       color="#8D6E63">
     </a-sphere>
 
-    <!-- METAL HEAD -->
     <a-box
       position="0 0.85 0"
       width="0.78"
@@ -960,7 +1605,6 @@ Press B: Reset everything
       color="#71818D"
       material="metalness: 0.9; roughness: 0.2">
     </a-cylinder>
-
   </a-entity>
 
 
@@ -976,37 +1620,6 @@ Press B: Reset everything
       color="#76503A"
       material="roughness: 1"
       shadow="cast: true">
-    </a-cylinder>
-
-    <!-- CRACKS -->
-    <a-cylinder
-      class="tree-crack"
-      visible="false"
-      position="0.05 1.05 0.248"
-      rotation="0 0 30"
-      radius="0.012"
-      height="0.55"
-      color="#24180F">
-    </a-cylinder>
-
-    <a-cylinder
-      class="tree-crack"
-      visible="false"
-      position="-0.08 1.2 0.248"
-      rotation="0 0 -45"
-      radius="0.012"
-      height="0.5"
-      color="#24180F">
-    </a-cylinder>
-
-    <a-cylinder
-      class="tree-crack"
-      visible="false"
-      position="0.02 0.85 0.248"
-      rotation="0 0 75"
-      radius="0.015"
-      height="0.48"
-      color="#24180F">
     </a-cylinder>
 
     <a-cone
@@ -1042,36 +1655,6 @@ Press B: Reset everything
       color="#76503A"
       material="roughness: 1"
       shadow="cast: true">
-    </a-cylinder>
-
-    <a-cylinder
-      class="tree-crack"
-      visible="false"
-      position="0.05 1.05 0.248"
-      rotation="0 0 30"
-      radius="0.012"
-      height="0.55"
-      color="#24180F">
-    </a-cylinder>
-
-    <a-cylinder
-      class="tree-crack"
-      visible="false"
-      position="-0.08 1.2 0.248"
-      rotation="0 0 -45"
-      radius="0.012"
-      height="0.5"
-      color="#24180F">
-    </a-cylinder>
-
-    <a-cylinder
-      class="tree-crack"
-      visible="false"
-      position="0.02 0.85 0.248"
-      rotation="0 0 75"
-      radius="0.015"
-      height="0.48"
-      color="#24180F">
     </a-cylinder>
 
     <a-cone
