@@ -4,7 +4,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>VR World V6</title>
+<title>VR World V7</title>
 <script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
 
 <style>
@@ -28,7 +28,7 @@ body { margin: 0; font-family: Arial, sans-serif; }
 // ======================================
 AFRAME.registerComponent('vr-movement', {
   schema: {
-    speed: {default: 1.5},
+    speed: {default: 2.25},
     turnSpeed: {default: 75}
   },
 
@@ -112,7 +112,8 @@ AFRAME.registerComponent('vr-movement', {
 
 
 // ======================================
-// PHYSICS: GRAVITY, FRICTION, ROTATION
+// PHYSICS: GRAVITY AND FRICTION
+// No rotational momentum
 // ======================================
 AFRAME.registerComponent('physics-body', {
   schema: {
@@ -122,18 +123,20 @@ AFRAME.registerComponent('physics-body', {
 
   init: function () {
     this.velocity = new THREE.Vector3();
-    this.angularVelocity = new THREE.Vector3();
   },
 
   tick: function (time, delta) {
     const obj = this.el.object3D;
 
-    if (obj.userData.held || obj.userData.recalling) return;
+    if (
+      obj.userData.held ||
+      obj.userData.recalling ||
+      obj.userData.hovering
+    ) return;
 
     const dt = Math.min(delta / 1000, 0.05);
     if (!dt) return;
 
-    // 80% of original gravity.
     if (this.data.gravity) {
       this.velocity.y -= 7.84 * dt;
     }
@@ -148,29 +151,13 @@ AFRAME.registerComponent('physics-body', {
         this.velocity.y *= -0.25;
       }
 
-      // 45% of the previous friction strength.
       const friction = Math.pow(0.919, dt * 60);
       this.velocity.x *= friction;
       this.velocity.z *= friction;
-      this.angularVelocity.multiplyScalar(friction);
     }
 
     // Air resistance.
     this.velocity.multiplyScalar(Math.pow(0.999, dt * 60));
-    this.angularVelocity.multiplyScalar(Math.pow(0.998, dt * 60));
-
-    // Apply rotational momentum.
-    const spin = this.angularVelocity.length();
-
-    if (spin > 0.001) {
-      const axis = this.angularVelocity.clone().normalize();
-      const rotation = new THREE.Quaternion().setFromAxisAngle(
-        axis,
-        spin * dt
-      );
-
-      obj.quaternion.multiply(rotation);
-    }
   }
 });
 
@@ -184,9 +171,6 @@ AFRAME.registerComponent('hand-grabber', {
     this.previousPosition = new THREE.Vector3();
     this.handVelocity = new THREE.Vector3();
 
-    this.previousRotation = new THREE.Quaternion();
-    this.angularVelocity = new THREE.Vector3();
-
     this.el.addEventListener('gripdown', () => this.grab());
     this.el.addEventListener('gripup', () => this.release());
 
@@ -196,37 +180,14 @@ AFRAME.registerComponent('hand-grabber', {
 
   tick: function (time, delta) {
     const dt = Math.max(delta / 1000, 0.001);
-    const obj = this.el.object3D;
-
-    const position = obj.getWorldPosition(new THREE.Vector3());
-    const rotation = obj.getWorldQuaternion(new THREE.Quaternion());
+    const position = this.el.object3D.getWorldPosition(
+      new THREE.Vector3()
+    );
 
     this.handVelocity.subVectors(position, this.previousPosition);
     this.handVelocity.divideScalar(dt);
 
-    const deltaRotation = rotation.clone().multiply(
-      this.previousRotation.clone().invert()
-    );
-
-    const axis = new THREE.Vector3();
-    const angle = 2 * Math.acos(
-      THREE.MathUtils.clamp(deltaRotation.w, -1, 1)
-    );
-
-    const sinHalf = Math.sqrt(1 - deltaRotation.w * deltaRotation.w);
-
-    if (sinHalf > 0.001) {
-      axis.set(
-        deltaRotation.x / sinHalf,
-        deltaRotation.y / sinHalf,
-        deltaRotation.z / sinHalf
-      );
-
-      this.angularVelocity.copy(axis).multiplyScalar(angle / dt);
-    }
-
     this.previousPosition.copy(position);
-    this.previousRotation.copy(rotation);
   },
 
   grab: function () {
@@ -264,7 +225,6 @@ AFRAME.registerComponent('hand-grabber', {
 
     if (body) {
       body.velocity.set(0, 0, 0);
-      body.angularVelocity.set(0, 0, 0);
     }
 
     if (closest.components['hammer-recall']) {
@@ -287,10 +247,12 @@ AFRAME.registerComponent('hand-grabber', {
     if (body) {
       body.velocity.copy(this.handVelocity);
       body.velocity.multiplyScalar(1.5);
-      body.velocity.clampLength(0, 12);
 
-      body.angularVelocity.copy(this.angularVelocity);
-      body.angularVelocity.clampLength(0, 15);
+      // The hammer has no throw-speed cap.
+      // Other objects retain their original cap.
+      if (object.id !== 'thorHammer') {
+        body.velocity.clampLength(0, 12);
+      }
     }
 
     this.held = null;
@@ -299,97 +261,156 @@ AFRAME.registerComponent('hand-grabber', {
 
 
 // ======================================
-// HAMMER RECALL: HOLD X TO SUMMON
+// HAMMER RECALL: TAP A TO SUMMON
+// Hammer flies to the hand's position
+// and hovers until grabbed.
 // ======================================
 AFRAME.registerComponent('hammer-recall', {
   init: function () {
     this.active = false;
-    this.previousPosition = new THREE.Vector3();
-    this.recallVelocity = new THREE.Vector3();
+    this.targetPosition = new THREE.Vector3();
+    this.targetRotation = new THREE.Quaternion();
 
-    this.leftController = document.querySelector('#leftController');
+    this.rightController = document.querySelector('#rightController');
 
     this.onPress = () => this.startRecall();
-    this.onRelease = () => this.stopRecall();
 
     this.el.sceneEl.addEventListener('loaded', () => {
-      this.leftController = document.querySelector('#leftController');
+      this.rightController = document.querySelector('#rightController');
 
-      if (this.leftController) {
-        this.leftController.addEventListener('xbuttondown', this.onPress);
-        this.leftController.addEventListener('xbuttonup', this.onRelease);
+      if (this.rightController) {
+        this.rightController.addEventListener(
+          'abuttondown',
+          this.onPress
+        );
       }
     });
   },
 
   startRecall: function () {
-    if (this.el.object3D.userData.held) return;
+    const hammer = this.el.object3D;
+
+    if (
+      hammer.userData.held ||
+      hammer.userData.hovering ||
+      this.active
+    ) return;
+
+    const controller = this.rightController;
+    if (!controller) return;
+
+    // Capture the controller's exact position at button press.
+    this.targetPosition.copy(
+      controller.object3D.getWorldPosition(new THREE.Vector3())
+    );
+
+    // Capture the hand's rotation at button press too.
+    this.targetRotation.copy(
+      controller.object3D.getWorldQuaternion(new THREE.Quaternion())
+    );
 
     this.active = true;
-    this.el.object3D.userData.recalling = true;
+    hammer.userData.recalling = true;
+    hammer.userData.hovering = false;
 
     const body = this.el.components['physics-body'];
 
     if (body) {
       body.velocity.set(0, 0, 0);
-      body.angularVelocity.set(0, 0, 0);
     }
   },
 
   stopRecall: function () {
-    if (!this.active) return;
-
     this.active = false;
-    this.el.object3D.userData.recalling = false;
+
+    const hammer = this.el.object3D;
+
+    hammer.userData.recalling = false;
+    hammer.userData.hovering = false;
 
     const body = this.el.components['physics-body'];
 
     if (body) {
-      body.velocity.copy(this.recallVelocity);
-      body.angularVelocity.set(0, 0, 0);
+      body.velocity.set(0, 0, 0);
     }
   },
 
   tick: function (time, delta) {
     if (!this.active) return;
 
-    const controller = this.leftController;
-    if (!controller) return;
-
     const dt = Math.min(delta / 1000, 0.05);
+    if (!dt) return;
+
     const hammer = this.el.object3D;
 
-    // Target is slightly in front of the left controller.
-    const handPosition = controller.object3D.getWorldPosition(
+    // Get the hammer's current world position.
+    const currentPosition = hammer.getWorldPosition(
       new THREE.Vector3()
     );
 
-    const handRotation = controller.object3D.getWorldQuaternion(
-      new THREE.Quaternion()
+    const distance = currentPosition.distanceTo(
+      this.targetPosition
     );
 
-    const offset = new THREE.Vector3(0, -0.05, -0.16);
-    offset.applyQuaternion(handRotation);
-    handPosition.add(offset);
+    // Smoothly fly toward the saved position.
+    if (distance > 0.025) {
+      currentPosition.lerp(
+        this.targetPosition,
+        Math.min(dt * 7, 1)
+      );
 
-    const current = hammer.getWorldPosition(new THREE.Vector3());
+      hammer.parent.worldToLocal(currentPosition);
+      hammer.position.copy(currentPosition);
 
-    this.recallVelocity.subVectors(handPosition, current);
-    this.recallVelocity.multiplyScalar(1 / Math.max(dt, 0.001));
+      // Convert the saved world rotation into parent-local rotation.
+      const parentWorldRotation = hammer.parent.getWorldQuaternion(
+        new THREE.Quaternion()
+      );
 
-    current.lerp(handPosition, Math.min(dt * 7, 1));
+      const localTargetRotation = parentWorldRotation
+        .invert()
+        .multiply(this.targetRotation);
 
-    hammer.parent.worldToLocal(current);
-    hammer.position.copy(current);
+      hammer.quaternion.slerp(
+        localTargetRotation,
+        Math.min(dt * 7, 1)
+      );
 
-    const targetRotation = handRotation.clone();
-    hammer.quaternion.slerp(targetRotation, Math.min(dt * 7, 1));
+    } else {
+      // Snap exactly to the saved position.
+      const exactPosition = this.targetPosition.clone();
+      hammer.parent.worldToLocal(exactPosition);
+      hammer.position.copy(exactPosition);
+
+      const parentWorldRotation = hammer.parent.getWorldQuaternion(
+        new THREE.Quaternion()
+      );
+
+      const localTargetRotation = parentWorldRotation
+        .invert()
+        .multiply(this.targetRotation);
+
+      hammer.quaternion.copy(localTargetRotation);
+
+      // Stop all movement and keep the hammer hovering.
+      this.active = false;
+      hammer.userData.recalling = false;
+      hammer.userData.hovering = true;
+
+      const body = this.el.components['physics-body'];
+
+      if (body) {
+        body.velocity.set(0, 0, 0);
+      }
+    }
   },
 
   remove: function () {
-    if (this.leftController) {
-      this.leftController.removeEventListener('xbuttondown', this.onPress);
-      this.leftController.removeEventListener('xbuttonup', this.onRelease);
+    if (this.rightController) {
+      this.rightController.removeEventListener(
+        'abuttondown',
+        this.onPress
+      );
     }
   }
 });
@@ -403,8 +424,11 @@ AFRAME.registerComponent('hammer-push', {
     const hammerBody = this.el.components['physics-body'];
     if (!hammerBody) return;
 
-    if (this.el.object3D.userData.held ||
-        this.el.object3D.userData.recalling) return;
+    if (
+      this.el.object3D.userData.held ||
+      this.el.object3D.userData.recalling ||
+      this.el.object3D.userData.hovering
+    ) return;
 
     const hammerPosition = this.el.object3D.getWorldPosition(
       new THREE.Vector3()
@@ -441,16 +465,117 @@ AFRAME.registerComponent('hammer-push', {
           minimum - distance
         );
 
-        body.velocity.addScaledVector(
-          direction,
-          Math.min(speed * 1.1, 12)
-        );
-
+        // No hammer-speed impulse cap.
+        body.velocity.addScaledVector(direction, speed * 1.1);
         body.velocity.y += 1.2;
 
         hammerBody.velocity.multiplyScalar(0.8);
       }
     });
+  }
+});
+
+
+// ======================================
+// B BUTTON: RESET THE WORLD
+// ======================================
+AFRAME.registerComponent('game-reset', {
+  init: function () {
+    this.player = document.querySelector('#player');
+    this.rightController = document.querySelector('#rightController');
+    this.startPositions = [];
+
+    this.onReset = () => this.reset();
+
+    this.el.addEventListener('loaded', () => {
+      this.player = document.querySelector('#player');
+      this.rightController = document.querySelector('#rightController');
+
+      // Save the original transforms of every movable object.
+      document.querySelectorAll('.grabbable').forEach(object => {
+        this.startPositions.push({
+          object: object,
+          position: object.object3D.position.clone(),
+          quaternion: object.object3D.quaternion.clone(),
+          scale: object.object3D.scale.clone()
+        });
+      });
+
+      if (this.rightController) {
+        this.rightController.addEventListener(
+          'bbuttondown',
+          this.onReset
+        );
+      }
+    });
+  },
+
+  reset: function () {
+    const sceneObject = this.el.object3D;
+
+    // Release anything currently held.
+    document.querySelectorAll('[hand-grabber]').forEach(hand => {
+      const grabber = hand.components['hand-grabber'];
+
+      if (grabber) {
+        grabber.held = null;
+      }
+    });
+
+    // Reset every movable object to its original transform.
+    this.startPositions.forEach(saved => {
+      const object = saved.object;
+      const obj = object.object3D;
+
+      sceneObject.attach(obj);
+
+      obj.position.copy(saved.position);
+      obj.quaternion.copy(saved.quaternion);
+      obj.scale.copy(saved.scale);
+
+      obj.userData.held = false;
+      obj.userData.recalling = false;
+      obj.userData.hovering = false;
+
+      const body = object.components['physics-body'];
+
+      if (body) {
+        body.velocity.set(0, 0, 0);
+      }
+
+      const recall = object.components['hammer-recall'];
+
+      if (recall) {
+        recall.active = false;
+        recall.targetPosition.set(0, 0, 0);
+        recall.targetRotation.identity();
+      }
+    });
+
+    // Return player to original starting position.
+    if (this.player) {
+      this.player.object3D.position.set(0, 0, 0);
+      this.player.object3D.rotation.set(0, 0, 0);
+    }
+
+    // Clear movement input.
+    const movement = this.player &&
+      this.player.components['vr-movement'];
+
+    if (movement) {
+      movement.leftX = 0;
+      movement.leftY = 0;
+      movement.rightX = 0;
+    }
+  },
+
+  remove: function () {
+    if (this.rightController) {
+      this.rightController.removeEventListener(
+        'bbuttondown',
+        this.onReset
+      );
+    }
   }
 });
 
@@ -460,15 +585,16 @@ AFRAME.registerComponent('hammer-push', {
 <body>
 
 <div id="instructions">
-<strong>VR WORLD V6</strong><br>
+<strong>VR WORLD V7</strong><br>
 Left joystick: Move<br>
 Right joystick: Turn<br>
 Grip: Grab and throw<br>
-Hold X: Summon hammer<br>
-Release X: Drop hammer<br>
+Tap A: Summon hammer<br>
+Grip: Grab hovering hammer<br>
+Press B: Reset everything
 </div>
 
-<a-scene background="color: #87CEEB">
+<a-scene background="color: #87CEEB" game-reset>
 
   <a-light type="ambient" intensity="0.7"></a-light>
   <a-light type="directional" position="-3 8 5" intensity="1.2"></a-light>
@@ -481,7 +607,7 @@ Release X: Drop hammer<br>
   </a-plane>
 
   <!-- PLAYER -->
-  <a-entity id="player" vr-movement="speed: 1.5; turnSpeed: 75">
+  <a-entity id="player" vr-movement="speed: 2.25; turnSpeed: 75">
     <a-camera position="0 1.6 0"></a-camera>
 
     <a-entity
@@ -536,7 +662,6 @@ Release X: Drop hammer<br>
 
 
   <!-- THOR'S HAMMER -->
-  <!-- Waist-height starting position -->
   <a-entity
     id="thorHammer"
     class="grabbable"
