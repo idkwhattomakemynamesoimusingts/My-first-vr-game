@@ -2,515 +2,618 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>VR World</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VR World V6</title>
+<script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
 
-  <script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
+<style>
+body { margin: 0; font-family: Arial, sans-serif; }
+#instructions {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  z-index: 10;
+  color: white;
+  background: rgba(0,0,0,.7);
+  padding: 12px;
+  border-radius: 8px;
+  pointer-events: none;
+}
+</style>
 
-  <style>
-    body { margin: 0; font-family: Arial, sans-serif; }
-    #instructions {
-      position: fixed;
-      top: 12px;
-      left: 12px;
-      z-index: 10;
-      color: white;
-      background: rgba(0,0,0,.7);
-      padding: 12px;
-      border-radius: 8px;
-      pointer-events: none;
-    }
-  </style>
+<script>
+// ======================================
+// PLAYER MOVEMENT
+// ======================================
+AFRAME.registerComponent('vr-movement', {
+  schema: {
+    speed: {default: 1.5},
+    turnSpeed: {default: 75}
+  },
 
-  <script>
-    // PLAYER MOVEMENT
-    AFRAME.registerComponent('vr-movement', {
-      schema: {
-        speed: { default: 1.5 },
-        turnSpeed: { default: 75 }
-      },
+  init: function () {
+    this.leftX = 0;
+    this.leftY = 0;
+    this.rightX = 0;
+    this.keys = {};
 
-      init: function () {
-        this.leftX = 0;
-        this.leftY = 0;
-        this.rightX = 0;
-        this.keys = {};
+    this.onDown = e => this.keys[e.key.toLowerCase()] = true;
+    this.onUp = e => this.keys[e.key.toLowerCase()] = false;
 
-        this.onDown = e => this.keys[e.key.toLowerCase()] = true;
-        this.onUp = e => this.keys[e.key.toLowerCase()] = false;
+    window.addEventListener('keydown', this.onDown);
+    window.addEventListener('keyup', this.onUp);
 
-        window.addEventListener('keydown', this.onDown);
-        window.addEventListener('keyup', this.onUp);
+    this.el.sceneEl.addEventListener('loaded', () => {
+      const left = document.querySelector('#leftController');
+      const right = document.querySelector('#rightController');
 
-        const bindControllers = () => {
-          const left = document.querySelector('#leftController');
-          const right = document.querySelector('#rightController');
-
-          if (left) {
-            left.addEventListener('thumbstickmoved', e => {
-              this.leftX = e.detail.x || 0;
-              this.leftY = e.detail.y || 0;
-            });
-          }
-
-          if (right) {
-            right.addEventListener('thumbstickmoved', e => {
-              this.rightX = e.detail.x || 0;
-            });
-          }
-        };
-
-        this.el.sceneEl.addEventListener('loaded', bindControllers);
-        bindControllers();
-      },
-
-      tick: function (time, delta) {
-        const dt = Math.min(delta / 1000, 0.05);
-        if (!dt) return;
-
-        let x = this.leftX;
-        let y = this.leftY;
-
-        if (this.keys.w || this.keys.arrowup) y = -1;
-        if (this.keys.s || this.keys.arrowdown) y = 1;
-        if (this.keys.a || this.keys.arrowleft) x = -1;
-        if (this.keys.d || this.keys.arrowright) x = 1;
-
-        if (Math.abs(x) < 0.18) x = 0;
-        if (Math.abs(y) < 0.18) y = 0;
-
-        const length = Math.hypot(x, y);
-        if (length > 1) {
-          x /= length;
-          y /= length;
-        }
-
-        const rig = this.el.object3D;
-        const rotation = rig.rotation.y;
-
-        const forwardX = -Math.sin(rotation);
-        const forwardZ = -Math.cos(rotation);
-        const rightX = Math.cos(rotation);
-        const rightZ = -Math.sin(rotation);
-
-        const speed = this.data.speed * dt;
-
-        rig.position.x += (rightX * x + forwardX * -y) * speed;
-        rig.position.z += (rightZ * x + forwardZ * -y) * speed;
-
-        let turn = this.rightX;
-        if (Math.abs(turn) < 0.2) turn = 0;
-
-        rig.rotation.y -=
-          turn * THREE.MathUtils.degToRad(this.data.turnSpeed) * dt;
-      },
-
-      remove: function () {
-        window.removeEventListener('keydown', this.onDown);
-        window.removeEventListener('keyup', this.onUp);
-      }
-    });
-
-
-    // OBJECT PHYSICS
-    AFRAME.registerComponent('physics-body', {
-      schema: {
-        radius: { default: 0.25 },
-        gravity: { default: true }
-      },
-
-      init: function () {
-        this.velocity = new THREE.Vector3();
-      },
-
-      tick: function (time, delta) {
-        if (this.el.object3D.userData.held) return;
-
-        const dt = Math.min(delta / 1000, 0.05);
-        if (!dt) return;
-
-        const p = this.el.object3D.position;
-
-        if (this.data.gravity) {
-          this.velocity.y -= 9.8 * dt;
-        }
-
-        p.addScaledVector(this.velocity, dt);
-
-        if (p.y < this.data.radius) {
-          p.y = this.data.radius;
-
-          if (this.velocity.y < 0) {
-            this.velocity.y *= -0.25;
-          }
-
-          this.velocity.x *= 0.82;
-          this.velocity.z *= 0.82;
-        }
-
-        // Basic object-to-object pushing
-        if (this.velocity.length() > 0.15) {
-          document.querySelectorAll('.grabbable').forEach(other => {
-            if (other === this.el) return;
-            if (other.object3D.userData.held) return;
-
-            const otherBody = other.components['physics-body'];
-            if (!otherBody) return;
-
-            const otherPos = other.object3D.getWorldPosition(
-              new THREE.Vector3()
-            );
-
-            const myPos = this.el.object3D.getWorldPosition(
-              new THREE.Vector3()
-            );
-
-            const difference = new THREE.Vector3().subVectors(otherPos, myPos);
-            const distance = difference.length();
-            const minDistance = this.data.radius + otherBody.data.radius;
-
-            if (distance > 0 && distance < minDistance) {
-              difference.normalize();
-
-              other.object3D.position.addScaledVector(
-                difference,
-                minDistance - distance
-              );
-
-              otherBody.velocity.addScaledVector(
-                difference,
-                Math.min(this.velocity.length() * 0.8, 8)
-              );
-
-              otherBody.velocity.y += 0.5;
-              this.velocity.multiplyScalar(0.65);
-            }
-          });
-        }
-
-        this.velocity.multiplyScalar(0.995);
-      }
-    });
-
-
-    // GRAB AND THROW
-    AFRAME.registerComponent('hand-grabber', {
-      init: function () {
-        this.held = null;
-        this.previousPosition = new THREE.Vector3();
-        this.handVelocity = new THREE.Vector3();
-
-        this.el.addEventListener('gripdown', () => this.grab());
-        this.el.addEventListener('gripup', () => this.release());
-
-        this.el.addEventListener('triggerdown', () => this.grab());
-        this.el.addEventListener('triggerup', () => this.release());
-      },
-
-      tick: function (time, delta) {
-        const position = this.el.object3D.getWorldPosition(
-          new THREE.Vector3()
-        );
-
-        const dt = Math.max(delta / 1000, 0.001);
-
-        this.handVelocity.subVectors(position, this.previousPosition);
-        this.handVelocity.divideScalar(dt);
-        this.previousPosition.copy(position);
-      },
-
-      grab: function () {
-        if (this.held) return;
-
-        const handPosition = this.el.object3D.getWorldPosition(
-          new THREE.Vector3()
-        );
-
-        let closest = null;
-        let closestDistance = 0.8;
-
-        document.querySelectorAll('.grabbable').forEach(object => {
-          if (object.object3D.userData.held) return;
-
-          const objectPosition = object.object3D.getWorldPosition(
-            new THREE.Vector3()
-          );
-
-          const distance = handPosition.distanceTo(objectPosition);
-
-          if (distance < closestDistance) {
-            closest = object;
-            closestDistance = distance;
-          }
+      if (left) {
+        left.addEventListener('thumbstickmoved', e => {
+          this.leftX = e.detail.x || 0;
+          this.leftY = e.detail.y || 0;
         });
+      }
 
-        if (!closest) return;
+      if (right) {
+        right.addEventListener('thumbstickmoved', e => {
+          this.rightX = e.detail.x || 0;
+        });
+      }
+    });
+  },
 
-        this.held = closest;
-        closest.object3D.userData.held = true;
+  tick: function (time, delta) {
+    const dt = Math.min(delta / 1000, 0.05);
+    if (!dt) return;
 
-        const body = closest.components['physics-body'];
-        if (body) body.velocity.set(0, 0, 0);
+    let x = this.leftX;
+    let y = this.leftY;
 
-        if (closest.components['hammer-return']) {
-          closest.components['hammer-return'].reset();
-        }
+    if (this.keys.w || this.keys.arrowup) y = -1;
+    if (this.keys.s || this.keys.arrowdown) y = 1;
+    if (this.keys.a || this.keys.arrowleft) x = -1;
+    if (this.keys.d || this.keys.arrowright) x = 1;
 
-        // Attach while preserving the object's world position.
-        this.el.object3D.attach(closest.object3D);
-      },
+    if (Math.abs(x) < 0.18) x = 0;
+    if (Math.abs(y) < 0.18) y = 0;
 
-      release: function () {
-        if (!this.held) return;
+    const length = Math.hypot(x, y);
+    if (length > 1) {
+      x /= length;
+      y /= length;
+    }
 
-        const object = this.held;
-        const scene = this.el.sceneEl;
+    const rig = this.el.object3D;
+    const rotation = rig.rotation.y;
 
-        // Put it back into the scene without changing its world position.
-        scene.object3D.attach(object.object3D);
-        object.object3D.userData.held = false;
+    const forwardX = -Math.sin(rotation);
+    const forwardZ = -Math.cos(rotation);
+    const rightX = Math.cos(rotation);
+    const rightZ = -Math.sin(rotation);
 
-        const body = object.components['physics-body'];
+    const speed = this.data.speed * dt;
 
-        if (body) {
-          body.velocity.copy(this.handVelocity);
-          body.velocity.multiplyScalar(1.5);
-          body.velocity.clampLength(0, 12);
-        }
+    rig.position.x += (rightX * x + forwardX * -y) * speed;
+    rig.position.z += (rightZ * x + forwardZ * -y) * speed;
 
-        if (object.components['hammer-return']) {
-          object.components['hammer-return'].startReturnTimer();
-        }
+    let turn = this.rightX;
+    if (Math.abs(turn) < 0.2) turn = 0;
 
-        this.held = null;
+    rig.rotation.y -=
+      turn * THREE.MathUtils.degToRad(this.data.turnSpeed) * dt;
+  },
+
+  remove: function () {
+    window.removeEventListener('keydown', this.onDown);
+    window.removeEventListener('keyup', this.onUp);
+  }
+});
+
+
+// ======================================
+// PHYSICS: GRAVITY, FRICTION, ROTATION
+// ======================================
+AFRAME.registerComponent('physics-body', {
+  schema: {
+    radius: {default: 0.25},
+    gravity: {default: true}
+  },
+
+  init: function () {
+    this.velocity = new THREE.Vector3();
+    this.angularVelocity = new THREE.Vector3();
+  },
+
+  tick: function (time, delta) {
+    const obj = this.el.object3D;
+
+    if (obj.userData.held || obj.userData.recalling) return;
+
+    const dt = Math.min(delta / 1000, 0.05);
+    if (!dt) return;
+
+    // 80% of original gravity.
+    if (this.data.gravity) {
+      this.velocity.y -= 7.84 * dt;
+    }
+
+    obj.position.addScaledVector(this.velocity, dt);
+
+    // Ground collision.
+    if (obj.position.y < this.data.radius) {
+      obj.position.y = this.data.radius;
+
+      if (this.velocity.y < 0) {
+        this.velocity.y *= -0.25;
+      }
+
+      // 45% of the previous friction strength.
+      const friction = Math.pow(0.919, dt * 60);
+      this.velocity.x *= friction;
+      this.velocity.z *= friction;
+      this.angularVelocity.multiplyScalar(friction);
+    }
+
+    // Air resistance.
+    this.velocity.multiplyScalar(Math.pow(0.999, dt * 60));
+    this.angularVelocity.multiplyScalar(Math.pow(0.998, dt * 60));
+
+    // Apply rotational momentum.
+    const spin = this.angularVelocity.length();
+
+    if (spin > 0.001) {
+      const axis = this.angularVelocity.clone().normalize();
+      const rotation = new THREE.Quaternion().setFromAxisAngle(
+        axis,
+        spin * dt
+      );
+
+      obj.quaternion.multiply(rotation);
+    }
+  }
+});
+
+
+// ======================================
+// GRAB AND THROW
+// ======================================
+AFRAME.registerComponent('hand-grabber', {
+  init: function () {
+    this.held = null;
+    this.previousPosition = new THREE.Vector3();
+    this.handVelocity = new THREE.Vector3();
+
+    this.previousRotation = new THREE.Quaternion();
+    this.angularVelocity = new THREE.Vector3();
+
+    this.el.addEventListener('gripdown', () => this.grab());
+    this.el.addEventListener('gripup', () => this.release());
+
+    this.el.addEventListener('triggerdown', () => this.grab());
+    this.el.addEventListener('triggerup', () => this.release());
+  },
+
+  tick: function (time, delta) {
+    const dt = Math.max(delta / 1000, 0.001);
+    const obj = this.el.object3D;
+
+    const position = obj.getWorldPosition(new THREE.Vector3());
+    const rotation = obj.getWorldQuaternion(new THREE.Quaternion());
+
+    this.handVelocity.subVectors(position, this.previousPosition);
+    this.handVelocity.divideScalar(dt);
+
+    const deltaRotation = rotation.clone().multiply(
+      this.previousRotation.clone().invert()
+    );
+
+    const axis = new THREE.Vector3();
+    const angle = 2 * Math.acos(
+      THREE.MathUtils.clamp(deltaRotation.w, -1, 1)
+    );
+
+    const sinHalf = Math.sqrt(1 - deltaRotation.w * deltaRotation.w);
+
+    if (sinHalf > 0.001) {
+      axis.set(
+        deltaRotation.x / sinHalf,
+        deltaRotation.y / sinHalf,
+        deltaRotation.z / sinHalf
+      );
+
+      this.angularVelocity.copy(axis).multiplyScalar(angle / dt);
+    }
+
+    this.previousPosition.copy(position);
+    this.previousRotation.copy(rotation);
+  },
+
+  grab: function () {
+    if (this.held) return;
+
+    const handPosition = this.el.object3D.getWorldPosition(
+      new THREE.Vector3()
+    );
+
+    let closest = null;
+    let closestDistance = 0.8;
+
+    document.querySelectorAll('.grabbable').forEach(object => {
+      if (object.object3D.userData.held) return;
+      if (object.object3D.userData.recalling) return;
+
+      const position = object.object3D.getWorldPosition(
+        new THREE.Vector3()
+      );
+
+      const distance = handPosition.distanceTo(position);
+
+      if (distance < closestDistance) {
+        closest = object;
+        closestDistance = distance;
       }
     });
 
+    if (!closest) return;
 
-    // HAMMER RETURNS 3 SECONDS AFTER THROW
-    AFRAME.registerComponent('hammer-return', {
-      init: function () {
-        this.homePosition = new THREE.Vector3(0, 1.3, -2);
-        this.timer = 0;
-        this.returning = false;
-        this.active = false;
-      },
+    this.held = closest;
+    closest.object3D.userData.held = true;
 
-      reset: function () {
-        this.timer = 0;
-        this.returning = false;
-        this.active = false;
-      },
+    const body = closest.components['physics-body'];
 
-      startReturnTimer: function () {
-        this.timer = 0;
-        this.returning = false;
-        this.active = true;
-      },
+    if (body) {
+      body.velocity.set(0, 0, 0);
+      body.angularVelocity.set(0, 0, 0);
+    }
 
-      tick: function (time, delta) {
-        const dt = Math.min(delta / 1000, 0.05);
+    if (closest.components['hammer-recall']) {
+      closest.components['hammer-recall'].stopRecall();
+    }
 
-        if (this.el.object3D.userData.held) return;
+    this.el.object3D.attach(closest.object3D);
+  },
 
-        if (this.active && !this.returning) {
-          this.timer += dt;
+  release: function () {
+    if (!this.held) return;
 
-          if (this.timer >= 3) {
-            this.returning = true;
-          }
-        }
+    const object = this.held;
 
-        if (!this.returning) return;
+    this.el.sceneEl.object3D.attach(object.object3D);
+    object.object3D.userData.held = false;
 
-        const target = this.homePosition.clone();
-        const current = this.el.object3D.getWorldPosition(
-          new THREE.Vector3()
+    const body = object.components['physics-body'];
+
+    if (body) {
+      body.velocity.copy(this.handVelocity);
+      body.velocity.multiplyScalar(1.5);
+      body.velocity.clampLength(0, 12);
+
+      body.angularVelocity.copy(this.angularVelocity);
+      body.angularVelocity.clampLength(0, 15);
+    }
+
+    this.held = null;
+  }
+});
+
+
+// ======================================
+// HAMMER RECALL: HOLD X TO SUMMON
+// ======================================
+AFRAME.registerComponent('hammer-recall', {
+  init: function () {
+    this.active = false;
+    this.previousPosition = new THREE.Vector3();
+    this.recallVelocity = new THREE.Vector3();
+
+    this.leftController = document.querySelector('#leftController');
+
+    this.onPress = () => this.startRecall();
+    this.onRelease = () => this.stopRecall();
+
+    this.el.sceneEl.addEventListener('loaded', () => {
+      this.leftController = document.querySelector('#leftController');
+
+      if (this.leftController) {
+        this.leftController.addEventListener('xbuttondown', this.onPress);
+        this.leftController.addEventListener('xbuttonup', this.onRelease);
+      }
+    });
+  },
+
+  startRecall: function () {
+    if (this.el.object3D.userData.held) return;
+
+    this.active = true;
+    this.el.object3D.userData.recalling = true;
+
+    const body = this.el.components['physics-body'];
+
+    if (body) {
+      body.velocity.set(0, 0, 0);
+      body.angularVelocity.set(0, 0, 0);
+    }
+  },
+
+  stopRecall: function () {
+    if (!this.active) return;
+
+    this.active = false;
+    this.el.object3D.userData.recalling = false;
+
+    const body = this.el.components['physics-body'];
+
+    if (body) {
+      body.velocity.copy(this.recallVelocity);
+      body.angularVelocity.set(0, 0, 0);
+    }
+  },
+
+  tick: function (time, delta) {
+    if (!this.active) return;
+
+    const controller = this.leftController;
+    if (!controller) return;
+
+    const dt = Math.min(delta / 1000, 0.05);
+    const hammer = this.el.object3D;
+
+    // Target is slightly in front of the left controller.
+    const handPosition = controller.object3D.getWorldPosition(
+      new THREE.Vector3()
+    );
+
+    const handRotation = controller.object3D.getWorldQuaternion(
+      new THREE.Quaternion()
+    );
+
+    const offset = new THREE.Vector3(0, -0.05, -0.16);
+    offset.applyQuaternion(handRotation);
+    handPosition.add(offset);
+
+    const current = hammer.getWorldPosition(new THREE.Vector3());
+
+    this.recallVelocity.subVectors(handPosition, current);
+    this.recallVelocity.multiplyScalar(1 / Math.max(dt, 0.001));
+
+    current.lerp(handPosition, Math.min(dt * 7, 1));
+
+    hammer.parent.worldToLocal(current);
+    hammer.position.copy(current);
+
+    const targetRotation = handRotation.clone();
+    hammer.quaternion.slerp(targetRotation, Math.min(dt * 7, 1));
+  },
+
+  remove: function () {
+    if (this.leftController) {
+      this.leftController.removeEventListener('xbuttondown', this.onPress);
+      this.leftController.removeEventListener('xbuttonup', this.onRelease);
+    }
+  }
+});
+
+
+// ======================================
+// HAMMER PUSHES OTHER OBJECTS
+// ======================================
+AFRAME.registerComponent('hammer-push', {
+  tick: function () {
+    const hammerBody = this.el.components['physics-body'];
+    if (!hammerBody) return;
+
+    if (this.el.object3D.userData.held ||
+        this.el.object3D.userData.recalling) return;
+
+    const hammerPosition = this.el.object3D.getWorldPosition(
+      new THREE.Vector3()
+    );
+
+    const speed = hammerBody.velocity.length();
+
+    if (speed < 0.25) return;
+
+    document.querySelectorAll('.grabbable').forEach(object => {
+      if (object === this.el) return;
+      if (object.object3D.userData.held) return;
+
+      const body = object.components['physics-body'];
+      if (!body) return;
+
+      const objectPosition = object.object3D.getWorldPosition(
+        new THREE.Vector3()
+      );
+
+      const direction = new THREE.Vector3().subVectors(
+        objectPosition,
+        hammerPosition
+      );
+
+      const distance = direction.length();
+      const minimum = hammerBody.data.radius + body.data.radius;
+
+      if (distance > 0 && distance < minimum) {
+        direction.normalize();
+
+        object.object3D.position.addScaledVector(
+          direction,
+          minimum - distance
         );
 
-        current.lerp(target, Math.min(dt * 4, 1));
+        body.velocity.addScaledVector(
+          direction,
+          Math.min(speed * 1.1, 12)
+        );
 
-        const parent = this.el.object3D.parent;
-        parent.worldToLocal(current);
-        this.el.object3D.position.copy(current);
+        body.velocity.y += 1.2;
 
-        const body = this.el.components['physics-body'];
-        if (body) body.velocity.set(0, 0, 0);
-
-        const distance = this.el.object3D.getWorldPosition(
-          new THREE.Vector3()
-        ).distanceTo(target);
-
-        if (distance < 0.12) {
-          this.el.object3D.position.copy(target);
-          this.returning = false;
-          this.active = false;
-        }
+        hammerBody.velocity.multiplyScalar(0.8);
       }
     });
-  </script>
+  }
+});
+
+</script>
 </head>
 
 <body>
-  <div id="instructions">
-    <strong>VR WORLD</strong><br>
-    Left joystick: Move<br>
-    Right joystick: Turn<br>
-    Grip: Grab<br>
-    Release grip: Throw<br>
-    Throw Thor's Hammer and wait 3 seconds!
-  </div>
 
-  <a-scene background="color: #87CEEB">
+<div id="instructions">
+<strong>VR WORLD V6</strong><br>
+Left joystick: Move<br>
+Right joystick: Turn<br>
+Grip: Grab and throw<br>
+Hold X: Summon hammer<br>
+Release X: Drop hammer<br>
+</div>
 
-    <a-light type="ambient" intensity="0.7"></a-light>
-    <a-light type="directional" position="-3 8 5" intensity="1.2"></a-light>
+<a-scene background="color: #87CEEB">
 
-    <a-plane
-      rotation="-90 0 0"
-      width="100"
-      height="100"
-      color="#388E3C">
-    </a-plane>
+  <a-light type="ambient" intensity="0.7"></a-light>
+  <a-light type="directional" position="-3 8 5" intensity="1.2"></a-light>
 
-    <!-- PLAYER AND CONTROLLERS -->
-    <!-- Controllers are children of the rig so they move with it. -->
-    <a-entity id="player" vr-movement="speed: 1.5; turnSpeed: 75">
+  <a-plane
+    rotation="-90 0 0"
+    width="100"
+    height="100"
+    color="#388E3C">
+  </a-plane>
 
-      <a-camera id="camera" position="0 1.6 0"></a-camera>
+  <!-- PLAYER -->
+  <a-entity id="player" vr-movement="speed: 1.5; turnSpeed: 75">
+    <a-camera position="0 1.6 0"></a-camera>
 
-      <a-entity
-        id="leftController"
-        laser-controls="hand: left"
-        hand-grabber>
-      </a-entity>
-
-      <a-entity
-        id="rightController"
-        laser-controls="hand: right"
-        hand-grabber>
-      </a-entity>
-
+    <a-entity
+      id="leftController"
+      laser-controls="hand: left"
+      hand-grabber>
     </a-entity>
 
-    <!-- GRABBABLE OBJECTS -->
-    <a-box
-      class="grabbable"
-      position="-1 1 -3"
-      color="red"
-      width="0.5"
-      height="0.5"
-      depth="0.5"
-      physics-body="radius: 0.35">
-    </a-box>
+    <a-entity
+      id="rightController"
+      laser-controls="hand: right"
+      hand-grabber>
+    </a-entity>
+  </a-entity>
 
-    <a-sphere
-      class="grabbable"
-      position="0 1 -3"
-      color="blue"
-      radius="0.3"
-      physics-body="radius: 0.3">
-    </a-sphere>
+
+  <!-- GRABBABLE OBJECTS -->
+  <a-box class="grabbable"
+    position="-1 1 -3"
+    color="red"
+    width="0.5" height="0.5" depth="0.5"
+    physics-body="radius: 0.35">
+  </a-box>
+
+  <a-sphere class="grabbable"
+    position="0 1 -3"
+    color="blue"
+    radius="0.3"
+    physics-body="radius: 0.3">
+  </a-sphere>
+
+  <a-cylinder class="grabbable"
+    position="1 1 -3"
+    color="orange"
+    radius="0.3"
+    height="0.7"
+    physics-body="radius: 0.35">
+  </a-cylinder>
+
+  <a-box class="grabbable"
+    position="-2 1 -5"
+    color="#E91E63"
+    physics-body="radius: 0.35">
+  </a-box>
+
+  <a-sphere class="grabbable"
+    position="2 1 -5"
+    color="#FFEB3B"
+    radius="0.4"
+    physics-body="radius: 0.4">
+  </a-sphere>
+
+
+  <!-- THOR'S HAMMER -->
+  <!-- Waist-height starting position -->
+  <a-entity
+    id="thorHammer"
+    class="grabbable"
+    position="0 1.0 -2"
+    physics-body="radius: 0.55"
+    hammer-recall
+    hammer-push>
 
     <a-cylinder
-      class="grabbable"
-      position="1 1 -3"
-      color="orange"
-      radius="0.3"
-      height="0.7"
-      physics-body="radius: 0.35">
+      position="0 0.35 0"
+      radius="0.07"
+      height="0.75"
+      color="#6D4C41">
     </a-cylinder>
 
-    <a-box
-      class="grabbable"
-      position="-2 1 -5"
-      color="#E91E63"
-      physics-body="radius: 0.35">
-    </a-box>
-
     <a-sphere
-      class="grabbable"
-      position="2 1 -5"
-      color="#FFEB3B"
-      radius="0.4"
-      physics-body="radius: 0.4">
+      position="0 0 0"
+      radius="0.09"
+      color="#8D6E63">
     </a-sphere>
 
-    <!-- THOR'S HAMMER -->
-    <a-entity
-      id="thorHammer"
-      class="grabbable"
-      position="0 1.3 -2"
-      physics-body="radius: 0.55"
-      hammer-return>
+    <a-box
+      position="0 0.85 0"
+      width="0.75"
+      height="0.35"
+      depth="0.4"
+      color="#B0BEC5"
+      material="metalness: 0.9; roughness: 0.2">
+    </a-box>
 
-      <a-cylinder
-        position="0 0.35 0"
-        radius="0.07"
-        height="0.75"
-        color="#6D4C41">
-      </a-cylinder>
+    <a-box
+      position="0 0.85 0"
+      width="0.35"
+      height="0.42"
+      depth="0.45"
+      color="#CFD8DC"
+      material="metalness: 0.9; roughness: 0.2">
+    </a-box>
 
-      <a-sphere
-        position="0 0 0"
-        radius="0.09"
-        color="#8D6E63">
-      </a-sphere>
+  </a-entity>
 
-      <a-box
-        position="0 0.85 0"
-        width="0.75"
-        height="0.35"
-        depth="0.4"
-        color="#B0BEC5"
-        material="metalness: 0.9; roughness: 0.2">
-      </a-box>
 
-      <a-box
-        position="0 0.85 0"
-        width="0.35"
-        height="0.42"
-        depth="0.45"
-        color="#CFD8DC"
-        material="metalness: 0.9; roughness: 0.2">
-      </a-box>
+  <!-- TREES: NOT GRABBABLE -->
+  <a-entity position="-5 0 -7">
+    <a-cylinder
+      position="0 1 0"
+      radius="0.25"
+      height="2"
+      color="#795548">
+    </a-cylinder>
 
-    </a-entity>
+    <a-cone
+      position="0 2.5 0"
+      radius-bottom="1.2"
+      height="2"
+      color="#1B5E20">
+    </a-cone>
+  </a-entity>
 
-    <!-- TREES -->
-    <a-entity position="-5 0 -7">
-      <a-cylinder
-        position="0 1 0"
-        radius="0.25"
-        height="2"
-        color="#795548">
-      </a-cylinder>
-      <a-cone
-        position="0 2.5 0"
-        radius-bottom="1.2"
-        height="2"
-        color="#1B5E20">
-      </a-cone>
-    </a-entity>
+  <a-entity position="5 0 -8">
+    <a-cylinder
+      position="0 1 0"
+      radius="0.25"
+      height="2"
+      color="#795548">
+    </a-cylinder>
 
-    <a-entity position="5 0 -8">
-      <a-cylinder
-        position="0 1 0"
-        radius="0.25"
-        height="2"
-        color="#795548">
-      </a-cylinder>
-      <a-cone
-        position="0 2.5 0"
-        radius-bottom="1.2"
-        height="2"
-        color="#1B5E20">
-      </a-cone>
-    </a-entity>
+    <a-cone
+      position="0 2.5 0"
+      radius-bottom="1.2"
+      height="2"
+      color="#1B5E20">
+    </a-cone>
+  </a-entity>
 
-    <a-sky color="#87CEEB"></a-sky>
+  <a-sky color="#87CEEB"></a-sky>
 
-  </a-scene>
+</a-scene>
 </body>
 </html>
